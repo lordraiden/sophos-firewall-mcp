@@ -17,13 +17,14 @@ It is not the Sophos Central Firewall Management API: the only backend is
 `https://<SOPHOS_HOST>:<SOPHOS_PORT>/api/firewall-config/v1` on the appliance itself, authenticated with a
 Bearer API key.
 
-> **0.9.0 is the current release.** It is a minor release: every mutation now declares one of two
-> risk levels, and the **24 changes that can alter active policy, network reachability, access or a
-> live session require a client confirmation** (21 static, 3 argument-conditional) and **fail closed**
-> when the client cannot answer — breaking for a non-interactive client that uses those mutations.
-> The **14 normal mutations** (creates not yet referenced by a rule and deletes the appliance refuses
-> while an object is referenced) run without asking. No tool is renamed, added or removed and no
-> argument changes; the surface stays at 112 tools and the catalog grows by 54 bytes. **0.8.0
+> **0.9.1 is the current release.** It is a patch release that adds `SOPHOS_CONFIRMATION_MODE`:
+> `required` (the default) keeps the **24 high-risk mutations** failing closed when the client cannot
+> answer a form-mode confirmation, while `auto` is the explicit compatibility opt-in for a host whose
+> MCP client implements no elicitation — a capable client is still asked. It carries the 0.9.0 policy
+> itself: every mutation declares one of two risk levels, the 24 high-risk changes (21 static, 3
+> argument-conditional) confirm and fail closed, and the 14 normal mutations run without asking. No
+> tool is renamed, added or removed and no argument changes; the surface stays at 112 tools and the
+> catalog is 494,055 bytes. **0.8.0
 > introduced the confirmation transport, the domain selector, the invocation rate limit, the exact
 > `mcp==2.3.0` pin and JSON-RPC `-32602` errors:** its four gated deletes are unchanged. **0.7.0
 > remains the breaking release:** the 40 IPv4/IPv6 tool pairs collapse into one tool per concept
@@ -34,7 +35,8 @@ Bearer API key.
 > Sophos wire names); 0.5.0 unified every published *input* parameter on snake_case; 0.4.0 was the
 > breaking, REST-only migration: the XML transport, the XML credentials, the raw XML tool, the
 > semantic router and FastEmbed are gone, with no compatibility mode. See
-> [`CHANGELOG.md`](CHANGELOG.md), the [0.9.0 release notes](docs/release/RELEASE-0.9.0.md), the
+> [`CHANGELOG.md`](CHANGELOG.md), the [0.9.1 release notes](docs/release/RELEASE-0.9.1.md), the
+> [0.9.0 release notes](docs/release/RELEASE-0.9.0.md), the
 > [0.8.0 release notes](docs/release/RELEASE-0.8.0.md), the
 > [0.7.1 release notes](docs/release/RELEASE-0.7.1.md), the
 > [0.7.0 release notes](docs/release/RELEASE-0.7.0.md), the
@@ -471,7 +473,7 @@ Desktop's `claude_desktop_config.json`, or the equivalent in Cursor / Antigravit
         "-e", "SOPHOS_VERIFY_SSL",
         "-e", "SOPHOS_MAX_CONCURRENCY",
         "-e", "SOPHOS_READ_ONLY_MODE",
-        "ghcr.io/lordraiden/sophos-firewall-mcp:0.9.0"
+        "ghcr.io/lordraiden/sophos-firewall-mcp:0.9.1"
       ],
       "env": {
         "SOPHOS_HOST": "192.168.1.1",
@@ -546,7 +548,7 @@ The image is published to GHCR as **`ghcr.io/lordraiden/sophos-firewall-mcp`**.
 
 | Tag | Meaning |
 |---|---|
-| `0.9.0`, `0.9` | Stable release tags, published only from an approved release. |
+| `0.9.1`, `0.9` | Stable release tags, published only from an approved release. |
 | `latest` | Moved **only** by an approved release promotion — never by a push to `main`. |
 | `main`, `sha-<short>` | Development builds from `main`. Not a release; no stability guarantee. |
 
@@ -561,7 +563,7 @@ docker run -i --rm \
   -e SOPHOS_API_KEY_FILE=/run/secrets/sophos_api_key \
   -e SOPHOS_VERIFY_SSL=true \
   -v "$PWD/sophos_api_key:/run/secrets/sophos_api_key:ro" \
-  ghcr.io/lordraiden/sophos-firewall-mcp:0.9.0
+  ghcr.io/lordraiden/sophos-firewall-mcp:0.9.1
 ```
 
 `docker-compose.yml` in this repository is a REST-only reference: it passes the same variables, keeps
@@ -812,6 +814,9 @@ documented in [`docs/live-evidence/README.md`](docs/live-evidence/README.md).
   access and phase reviews.
 - [Live evidence](docs/live-evidence/) — what was verified against a real appliance, and what was
   deferred with a reason.
+- [Release notes 0.9.1](docs/release/RELEASE-0.9.1.md) — the patch release that adds
+  `SOPHOS_CONFIRMATION_MODE` so a client without elicitation can run the high-risk mutations under an
+  explicit opt-in, with its rollback plan and publication checklist.
 - [Release notes 0.9.0](docs/release/RELEASE-0.9.0.md) — the minor release that adds the two-level
   mutation risk policy: 24 high-risk mutations ask the client to confirm and fail closed, 14 normal
   ones do not, with its rollback plan and publication checklist.
