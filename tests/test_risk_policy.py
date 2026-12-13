@@ -28,7 +28,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.resolve import Elicit, Resolve
 from pydantic import BaseModel, ConfigDict
 
-from sophos_firewall_mcp.config import Settings
+from sophos_firewall_mcp.config import ConfirmationMode, Settings
 from sophos_firewall_mcp.context import AppContext
 from sophos_firewall_mcp.models.firewall import SetFirewallRuleEnabledInput
 from sophos_firewall_mcp.server import create_server
@@ -109,7 +109,9 @@ EXPECTED_RISK: dict[str, Risk] = {
 HIGH_RISK_TOOLS = {name for name, risk in EXPECTED_RISK.items() if risk is Risk.HIGH}
 
 
-def make_settings(*, read_only: bool = False) -> Settings:
+def make_settings(
+    *, read_only: bool = False, confirmation_mode: ConfirmationMode = ConfirmationMode.REQUIRED
+) -> Settings:
     return Settings(
         host=HOST,
         port=4444,
@@ -117,11 +119,14 @@ def make_settings(*, read_only: bool = False) -> Settings:
         verify_ssl=False,
         timeout=5.0,
         read_only_mode=read_only,
+        confirmation_mode=confirmation_mode,
     )
 
 
-def make_server(*, read_only: bool = False) -> Any:
-    return create_server(make_settings(read_only=read_only))
+def make_server(
+    *, read_only: bool = False, confirmation_mode: ConfirmationMode = ConfirmationMode.REQUIRED
+) -> Any:
+    return create_server(make_settings(read_only=read_only, confirmation_mode=confirmation_mode))
 
 
 @pytest.fixture
@@ -284,10 +289,14 @@ class _Request(BaseModel):
 
 
 class _StubContext:
-    """The one attribute the resolver reads, and nothing else."""
+    """The attributes the resolver reads, and nothing else."""
 
-    def __init__(self, capabilities: Any = None) -> None:
+    def __init__(self, capabilities: Any = None, *, settings: Settings | None = None) -> None:
         self.client_capabilities = capabilities
+        if settings is not None:
+            self.request_context = SimpleNamespace(
+                lifespan_context=SimpleNamespace(settings=settings)
+            )
 
 
 def _capabilities() -> Any:
@@ -329,6 +338,38 @@ async def test_a_conditional_gate_fails_closed_when_it_must_ask_but_cannot() -> 
 
     assert "requires confirmation" in str(caught.value)
     assert "nothing was changed" in str(caught.value)
+
+
+def _auto_settings() -> Settings:
+    return Settings(host=HOST, api_key=KEY, confirmation_mode=ConfirmationMode.AUTO)
+
+
+async def test_auto_mode_lets_an_incapable_client_proceed_without_a_question() -> None:
+    """The compatibility path for a host whose MCP client implements no elicitation."""
+    outcome = await _conditional()(
+        _Request(enabled=True), _StubContext(None, settings=_auto_settings())
+    )
+
+    assert isinstance(outcome, DestructiveConfirmation)
+    assert outcome.confirm is True
+
+
+async def test_auto_mode_still_asks_a_capable_client() -> None:
+    marker = await _conditional()(
+        _Request(enabled=True),
+        _StubContext(_capabilities(), settings=_auto_settings()),
+    )
+
+    assert isinstance(marker, Elicit)
+    assert "create the firewall rule" in marker.message
+
+
+async def test_the_default_required_mode_fails_closed_even_with_settings() -> None:
+    with pytest.raises(ToolError):
+        await _conditional()(
+            _Request(enabled=True),
+            _StubContext(None, settings=Settings(host=HOST, api_key=KEY)),
+        )
 
 
 async def test_the_default_impact_is_the_delete_sentence() -> None:
@@ -478,6 +519,35 @@ async def test_an_accepted_live_session_disconnect_performs_one_request(router: 
     assert route.call_count == 1
     assert "disconnect the live user session" in seen[0]
     assert "42" in seen[0]
+
+
+async def test_required_mode_refuses_a_client_without_elicitation(router: Any) -> None:
+    """The default mode: DSH-like clients (no capability, no callback) are refused."""
+    async with Client(make_server()) as client:
+        result = await client.call_tool(
+            "live_user_disconnect", {"live_user_id": 42, "message": "admin requested"}
+        )
+
+    assert result.is_error is True
+    assert "did not declare form-mode elicitation" in result.content[0].text
+    assert router.calls == []
+
+
+async def test_auto_mode_performs_a_high_risk_change_for_an_incapable_client(
+    router: Any,
+) -> None:
+    """The compatibility path: the deployment opted in, so the call proceeds unconfirmed."""
+    route = router.post(f"{BASE}/authentication/live-users/disconnect").mock(
+        return_value=httpx.Response(200, json={"disconnected": True})
+    )
+
+    async with Client(make_server(confirmation_mode=ConfirmationMode.AUTO)) as client:
+        result = await client.call_tool(
+            "live_user_disconnect", {"live_user_id": 42, "message": "admin requested"}
+        )
+
+    assert result.is_error is False, result.content[0].text
+    assert route.called
 
 
 async def test_a_modern_declined_firewall_rule_update_sends_no_request(router: Any) -> None:

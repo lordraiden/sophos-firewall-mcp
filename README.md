@@ -249,7 +249,11 @@ fails closed: no form-mode `elicitation` capability, a transport without a back 
 decline, a cancel, or an `accept` without `confirm` aborts the call before any REST request.
 The resume state the SDK seals is bound to the tool, the canonical arguments, the
 authenticated principal and a TTL, and it is single-use, so a retry cannot execute the
-confirmed change twice. The gate is a human approval step, **not** an authorization
+confirmed change twice. The default `SOPHOS_CONFIRMATION_MODE=required` enforces the
+fail-closed guarantee; `auto` is the compatibility mode for a host whose MCP client implements no
+elicitation (a capable client is still asked, an incapable one proceeds without the question). That
+mode is a per-deployment opt-in because it deliberately drops the guarantee for that client; the
+tool keeps its high-risk classification. The gate is a human approval step, **not** an authorization
 boundary: the Sophos administrator profile, the API allowlist and the host-side policy
 remain the effective controls.
 
@@ -393,7 +397,7 @@ flat arguments removed a further 32,247 bytes — on top of the earlier trim tha
 
 ## Configuration
 
-The server reads exactly these twelve environment variables. There are no XML-era settings.
+The server reads exactly these thirteen environment variables. There are no XML-era settings.
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
@@ -408,6 +412,7 @@ The server reads exactly these twelve environment variables. There are no XML-er
 | `SOPHOS_INVOCATION_RATE_PER_MINUTE` | no | `60` | Sustained tool-invocation rate for the server-side limiter (1–6000 per minute). Every `tools/call` consumes one token; a composite consumes one invocation. See [Invocation rate and concurrency](#invocation-rate-and-concurrency). |
 | `SOPHOS_INVOCATION_BURST` | no | `10` | Burst capacity of the invocation-rate limiter (1–1000). Excess calls fail fast with an actionable `isError` result. |
 | `SOPHOS_READ_ONLY_MODE` | no | `false` | When `true`, mutation tools are not registered at all. The application default is `false`; the shipped `.env.example` and `docker-compose.yml` default to `true`. |
+| `SOPHOS_CONFIRMATION_MODE` | no | `required` | How a high-risk mutation handles a client that cannot answer a form-mode confirmation: `required` fails closed, `auto` lets that client proceed unconfirmed while capable clients are still asked. `auto` is a deliberate compatibility opt-out; see [Mutation risk policy](#mutation-risk-policy). |
 | `SOPHOS_TOOL_DOMAINS` | no | unset (all six) | Comma-separated allowlist of the domains to publish: `firewall`, `nat`, `objects`, `users`, `network`, `audit`. Unset publishes the complete 112-tool surface. See [Domain selection](#domain-selection). |
 
 Exactly one of `SOPHOS_API_KEY` / `SOPHOS_API_KEY_FILE` must be set; setting both is a startup error. The
@@ -734,11 +739,12 @@ policy, including the threat model and residual risk, is in
   [Mutation risk policy](#mutation-risk-policy) ask the client to confirm and change nothing unless it
   accepts, including when the arguments make a conditional create or clone immediately effective. On
   the modern (`2026-07-28`) protocol the question is an `InputRequiredResult` round trip; on the legacy
-  handshake it is a standalone elicitation. A client that declares no form-mode `elicitation`
-  capability, or a transport that cannot carry the question, gets a tool error and nothing is changed.
-  This is a deliberate precondition, not an additive affordance: a non-interactive client cannot
-  perform any of these mutations when their arguments make the change effective (the three conditional
-  creates only ask in that case).
+  handshake it is a standalone elicitation. Under the default `SOPHOS_CONFIRMATION_MODE=required`, a
+  client that declares no form-mode `elicitation` capability, or a transport that cannot carry the
+  question, gets a tool error and nothing is changed. This is a deliberate precondition, not an
+  additive affordance: a non-interactive client cannot perform any of these mutations when their
+  arguments make the change effective (the three conditional creates only ask in that case), unless
+  the deployment opts into `SOPHOS_CONFIRMATION_MODE=auto`.
 - **Input parameter naming is uniform as of 0.5.0.** Every published input property, at every depth,
   is snake_case (`page_size`, `name_contains`, `id_or_name`, `rule_type`, `reference_item`, …). The JSON
   body sent to the appliance is unchanged: each field keeps its Sophos wire alias. This was a breaking

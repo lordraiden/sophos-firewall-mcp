@@ -16,7 +16,7 @@ Security rules enforced here:
   repeated identifier or a selection whose dependencies are missing is rejected instead of
   being silently dropped, because a typo that quietly narrows the surface publishes a server
   the operator did not ask for;
-* no legacy XML-era setting is read: the only recognised variables are the twelve listed above.
+* no legacy XML-era setting is read: the only recognised variables are the thirteen listed above.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ import math
 import os
 import re
 from collections.abc import Iterable
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -40,6 +41,7 @@ from pydantic import (
 )
 
 __all__ = [
+    "ConfirmationMode",
     "DOMAIN_DEPENDENCIES",
     "TOOL_DOMAINS",
     "ConfigurationError",
@@ -111,6 +113,21 @@ TOOL_DOMAINS: tuple[str, ...] = ("firewall", "nat", "objects", "users", "network
 #: startup by :func:`validate_tool_domains` instead of failing on its first call.
 DOMAIN_DEPENDENCIES: Mapping[str, frozenset[str]] = {}
 
+
+class ConfirmationMode(StrEnum):
+    """How a high-risk mutation asks for confirmation (``SOPHOS_CONFIRMATION_MODE``).
+
+    ``required`` (the default) fails closed when the client did not declare form-mode
+    elicitation: no high-risk mutation runs unconfirmed. ``auto`` keeps asking a client
+    that declared the capability, but lets a client that declared none proceed without the
+    question, which is the compatibility path for non-interactive hosts. ``auto``
+    deliberately weakens the guarantee for that client and is opt-in per deployment.
+    """
+
+    REQUIRED = "required"
+    AUTO = "auto"
+
+
 _HOST_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 _HOSTNAME_PATTERN = re.compile(rf"^{_HOST_LABEL}(?:\.{_HOST_LABEL})*$")
 
@@ -126,6 +143,7 @@ _ENV_MAX_CONCURRENCY = "SOPHOS_MAX_CONCURRENCY"
 _ENV_INVOCATION_RATE_PER_MINUTE = "SOPHOS_INVOCATION_RATE_PER_MINUTE"
 _ENV_INVOCATION_BURST = "SOPHOS_INVOCATION_BURST"
 _ENV_TOOL_DOMAINS = "SOPHOS_TOOL_DOMAINS"
+_ENV_CONFIRMATION_MODE = "SOPHOS_CONFIRMATION_MODE"
 
 
 class ConfigurationError(ValueError):
@@ -327,6 +345,7 @@ class Settings(BaseModel):
     invocation_rate_per_minute: int = Field(default=DEFAULT_INVOCATION_RATE_PER_MINUTE)
     invocation_burst: int = Field(default=DEFAULT_INVOCATION_BURST)
     tool_domains: tuple[str, ...] | None = None
+    confirmation_mode: ConfirmationMode = Field(default=ConfirmationMode.REQUIRED)
 
     @field_validator("host")
     @classmethod
@@ -511,6 +530,9 @@ class Settings(BaseModel):
         invocation_burst = _optional(source, _ENV_INVOCATION_BURST)
         if invocation_burst is not None:
             values["invocation_burst"] = invocation_burst
+        confirmation_mode = _optional(source, _ENV_CONFIRMATION_MODE)
+        if confirmation_mode is not None:
+            values["confirmation_mode"] = confirmation_mode
         # Read with ``_raw``, not ``_optional``: for this setting a blank value is a mistake to
         # report, not an absent setting to default. ``None`` here means "unset", which keeps the
         # complete default surface.

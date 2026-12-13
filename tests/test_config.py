@@ -26,6 +26,7 @@ from sophos_firewall_mcp.config import (
     MAX_INVOCATION_RATE_PER_MINUTE,
     TOOL_DOMAINS,
     ConfigurationError,
+    ConfirmationMode,
     Settings,
 )
 
@@ -130,6 +131,7 @@ def test_settings_expose_only_the_documented_fields() -> None:
         "invocation_rate_per_minute",
         "invocation_burst",
         "tool_domains",
+        "confirmation_mode",
     }
 
 
@@ -380,6 +382,23 @@ def test_invalid_verify_ssl_is_rejected() -> None:
 def test_invalid_read_only_mode_is_rejected() -> None:
     with pytest.raises(ConfigurationError):
         Settings.from_env(env(SOPHOS_READ_ONLY_MODE="sometimes"))
+
+
+def test_confirmation_mode_defaults_to_required() -> None:
+    assert Settings.from_env(env()).confirmation_mode is ConfirmationMode.REQUIRED
+
+
+def test_confirmation_mode_auto_is_accepted() -> None:
+    settings = Settings.from_env(env(SOPHOS_CONFIRMATION_MODE="auto"))
+
+    assert settings.confirmation_mode is ConfirmationMode.AUTO
+
+
+def test_invalid_confirmation_mode_is_rejected() -> None:
+    with pytest.raises(ConfigurationError) as info:
+        Settings.from_env(env(SOPHOS_CONFIRMATION_MODE="sometimes"))
+
+    assert "confirmation_mode" in str(info.value)
 
 
 def test_missing_ca_bundle_is_rejected(tmp_path: Path) -> None:
