@@ -103,7 +103,7 @@ TOOL_DOMAINS: tuple[str, ...] = ("firewall", "nat", "objects", "users", "network
 #: Domains whose tools need another domain's *registered tools*, not merely its adapters.
 #:
 #: Empty, and deliberately so. The audit composites are the only cross-domain tools, and they do
-#: not depend on another domain being registered: ``tools/audit.py`` imports the adapter classes
+#: not depend on another domain being registered: ``tools/audit/`` imports the adapter classes
 #: (``FirewallRuleAdapter``, ``NatAdapter``, ``ObjectsAdapter``, ``ServicesAdapter``,
 #: ``NetworkAdapter``) and instantiates them from the request context, so an adapter is a class
 #: rather than a registered tool and ``audit`` works with any selection. The mapping is kept so a
