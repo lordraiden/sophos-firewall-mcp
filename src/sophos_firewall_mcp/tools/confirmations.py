@@ -31,7 +31,12 @@ request the negotiated protocol no longer supports:
 The confirmation fails closed. A declined or cancelled answer, an ``accept`` that does not
 set ``confirm``, a client that declared no form-mode ``elicitation`` capability, and a
 transport that cannot carry the question all abort the call with a sanitized
-:class:`~mcp.server.mcpserver.exceptions.ToolError` before any HTTP request is made. The
+:class:`~mcp.server.mcpserver.exceptions.ToolError` before any HTTP request is made under
+the default ``SOPHOS_CONFIRMATION_MODE=required``. The opt-in ``auto`` mode is the
+compatibility path for a host whose MCP client implements no elicitation: a capable client
+is still asked, a client that declared no capability proceeds without the question, and
+the tool keeps its high-risk classification. ``auto`` deliberately drops the fail-closed
+guarantee for that client and is therefore a per-deployment decision. The
 spec's backwards-compatible ``"elicitation": {}`` declaration counts as form-mode support.
 The SDK seals the resume state and binds it to the tool name, the canonical arguments, the
 authenticated principal and a TTL, so a resumed call can only execute the originally
@@ -60,6 +65,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.resolve import Elicit
 from pydantic import BaseModel, Field
 
+from sophos_firewall_mcp.config import ConfirmationMode
 from sophos_firewall_mcp.context import AppContext
 from sophos_firewall_mcp.tools.registration import Risk
 
@@ -83,12 +89,12 @@ IRREVERSIBLE_IMPACT = "This is irreversible and cannot be undone."
 #: standalone elicitation on the legacy handshake; a client that cannot answer fails
 #: closed. The description must not promise a path where the question cannot happen.
 CONFIRMATION_NOTE = (
-    "The call asks the client to confirm first, naming the object, and deletes nothing "
-    "unless the client accepts. On the 2026-07-28 protocol the question is delivered as a "
-    "multi-round-trip input-required result; on the legacy handshake it is a standalone "
-    "elicitation request. The confirmation is single-use: replaying the same resume is "
-    "rejected. A declined or cancelled confirmation, or a client that cannot answer, "
-    "aborts the call with a tool error and nothing is deleted."
+    "The call asks the client to confirm first, naming the object. On the 2026-07-28 "
+    "protocol the question is delivered as a multi-round-trip input-required result; on "
+    "the legacy handshake it is a standalone elicitation request. The confirmation is "
+    "single-use: replaying the same resume is rejected. A declined or cancelled "
+    "confirmation, or a client that cannot answer, aborts the call with a tool error and "
+    "nothing is deleted unless the deployment set SOPHOS_CONFIRMATION_MODE=auto."
 )
 
 
@@ -136,6 +142,20 @@ def _client_can_elicit(ctx: Context[AppContext]) -> bool:
     return getattr(elicitation, "url", None) is None
 
 
+def _confirmation_mode(ctx: Context[AppContext]) -> ConfirmationMode:
+    """The deployment's confirmation mode, or ``required`` for a stub context.
+
+    The resolver gets the MCP ``Context``; the settings live on the lifespan app context, the
+    same place a handler reads them. A resolver called directly by a test may pass a stub
+    without a request context, and the safe default is the fail-closed one.
+    """
+    request_context = getattr(ctx, "request_context", None)
+    app_context = getattr(request_context, "lifespan_context", None)
+    settings = getattr(app_context, "settings", None)
+    mode = getattr(settings, "confirmation_mode", None)
+    return mode if isinstance(mode, ConfirmationMode) else ConfirmationMode.REQUIRED
+
+
 def _confirmation_message(action: str, target: str, impact: str) -> str:
     """The question one gated change asks: what happens, to what, and why it matters."""
     return f"Confirm: {action} {target}. {impact}"
@@ -169,7 +189,9 @@ def high_risk_confirmation(
     protocol the returned :class:`~mcp.server.mcpserver.resolve.Elicit` marker becomes an
     ``InputRequiredResult`` round trip; on the legacy handshake it becomes a standalone
     elicitation request. The handler body therefore never runs until the client has
-    answered, and a client that cannot answer fails closed with a ``ToolError``.
+    answered. A client that cannot answer fails closed with a ``ToolError`` under the
+    default ``required`` mode; ``SOPHOS_CONFIRMATION_MODE=auto`` lets it proceed without the
+    question while a capable client is still asked.
 
     Args:
         action: What is about to happen, phrased as a verb and object, e.g.
@@ -198,9 +220,14 @@ def high_risk_confirmation(
             # The SDK accepts a plain return value and wraps it as an accepted outcome.
             return DestructiveConfirmation(confirm=True)
         if not _client_can_elicit(ctx):
+            if _confirmation_mode(ctx) is ConfirmationMode.AUTO:
+                # Documented compatibility mode: the deployment explicitly opted out of the
+                # fail-closed behaviour for clients that cannot answer.
+                return DestructiveConfirmation(confirm=True)
             raise ToolError(
                 f"{action} requires confirmation, but the client did not declare form-mode "
-                "elicitation support; nothing was changed"
+                "elicitation support and SOPHOS_CONFIRMATION_MODE is not 'auto'; nothing was "
+                "changed"
             )
         detail = impact(request) if callable(impact) else impact
         return Elicit(
