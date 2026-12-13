@@ -60,6 +60,7 @@ from sophos_firewall_mcp.server import (
 )
 from sophos_firewall_mcp.tools import (
     DomainAdapter,
+    Risk,
     ToolKind,
     _registered_tool,
     register_tool,
@@ -168,6 +169,7 @@ def register_synthetic_tools(server: MCPServer[AppContext], *, read_only: bool) 
             "prove the read-only filter; it never contacts the appliance."
         ),
         annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=False),
+        risk=Risk.NORMAL,
     )
     async def mutate(request: EchoInput) -> EchoOutput:
         return EchoOutput(name=request.name, read_only=False, client_id=0, context_id=0)

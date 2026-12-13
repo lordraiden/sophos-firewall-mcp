@@ -64,8 +64,9 @@ from sophos_firewall_mcp.tools import (
     DESTRUCTIVE_ANNOTATIONS,
     DestructiveConfirmation,
     DomainAdapter,
+    Risk,
     ToolKind,
-    destructive_confirmation,
+    high_risk_confirmation,
     register_tool,
     require_confirmation,
     tool_error,
@@ -80,8 +81,29 @@ def _network_user_delete_target(request: NetworkUserDeleteInput) -> str:
 
 
 #: The resolver that asks the client to confirm ``network_user_delete``.
-_CONFIRM_NETWORK_USER_DELETE = destructive_confirmation(
+_CONFIRM_NETWORK_USER_DELETE = high_risk_confirmation(
     "delete the network user", _network_user_delete_target
+)
+
+#: An account created without access settings cannot reach anything yet; the create asks
+#: only when policies or VPN access make the new account reachable in the same call.
+_CONFIRM_NETWORK_USER_CREATE = high_risk_confirmation(
+    "create the network user",
+    lambda request: f"{request.name!r}",
+    "The account is created with access settings that take effect immediately.",
+    when=lambda request: request.vpn_access is not None or request.policies is not None,
+)
+
+_CONFIRM_NETWORK_USER_UPDATE = high_risk_confirmation(
+    "update the network user",
+    lambda request: f"{request.id_or_name!r}",
+    "Changing groups, policies, VPN access or the password changes what the account can " "reach.",
+)
+
+_CONFIRM_LIVE_USER_DISCONNECT = high_risk_confirmation(
+    "disconnect the live user session",
+    lambda request: f"{request.live_user_id}",
+    "The session is terminated immediately and the user must re-authenticate.",
 )
 
 OutputT = TypeVar("OutputT")
@@ -386,10 +408,17 @@ def register_users_tools(server: MCPServer[AppContext], *, read_only: bool) -> N
             "fails with a conflict because the name already exists."
         ),
         annotations=ADDITIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     )
     async def network_user_create(
-        request: NetworkUserCreateInput, ctx: Context[AppContext]
+        request: NetworkUserCreateInput,
+        confirmation: Annotated[
+            ElicitationResult[DestructiveConfirmation],
+            Resolve(_CONFIRM_NETWORK_USER_CREATE),
+        ],
+        ctx: Context[AppContext],
     ) -> NetworkUserOutput:
+        require_confirmation(confirmation, action="create the network user")
         return await UsersAdapter.from_context(ctx).create_network_user(request)
 
     @register_tool(
@@ -408,10 +437,17 @@ def register_users_tools(server: MCPServer[AppContext], *, read_only: bool) -> N
             "twice leaves the same state."
         ),
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     )
     async def network_user_update(
-        request: NetworkUserUpdateInput, ctx: Context[AppContext]
+        request: NetworkUserUpdateInput,
+        confirmation: Annotated[
+            ElicitationResult[DestructiveConfirmation],
+            Resolve(_CONFIRM_NETWORK_USER_UPDATE),
+        ],
+        ctx: Context[AppContext],
     ) -> NetworkUserOutput:
+        require_confirmation(confirmation, action="update the network user")
         return await UsersAdapter.from_context(ctx).update_network_user(request)
 
     @register_tool(
@@ -430,6 +466,7 @@ def register_users_tools(server: MCPServer[AppContext], *, read_only: bool) -> N
             "issued for."
         ),
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     )
     async def network_user_delete(
         request: NetworkUserDeleteInput,
@@ -485,8 +522,15 @@ def register_users_tools(server: MCPServer[AppContext], *, read_only: bool) -> N
         # shared DESTRUCTIVE_ANNOTATIONS pair would claim idempotence, so this tool declares
         # its own pair; tests/test_tool_surface.py pins the exception.
         annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=False),
+        risk=Risk.HIGH,
     )
     async def live_user_disconnect(
-        request: LiveUserDisconnectInput, ctx: Context[AppContext]
+        request: LiveUserDisconnectInput,
+        confirmation: Annotated[
+            ElicitationResult[DestructiveConfirmation],
+            Resolve(_CONFIRM_LIVE_USER_DISCONNECT),
+        ],
+        ctx: Context[AppContext],
     ) -> LiveUserDisconnectOutput:
+        require_confirmation(confirmation, action="disconnect the live user session")
         return await UsersAdapter.from_context(ctx).disconnect_live_user(request)

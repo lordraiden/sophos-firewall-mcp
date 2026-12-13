@@ -16,7 +16,7 @@ from typing import Any, AsyncIterator
 import httpx
 import pytest
 import respx
-from mcp import Client
+from mcp import Client, types
 from mcp.server.mcpserver import MCPServer
 from pydantic import TypeAdapter, ValidationError
 
@@ -133,7 +133,14 @@ def make_server(read_only: bool = False) -> MCPServer[AppContext]:
 
 @asynccontextmanager
 async def open_client(read_only: bool = False) -> AsyncIterator[Client]:
-    async with Client(make_server(read_only)) as client:
+    """A client that explicitly accepts the high-risk update confirmations."""
+
+    async def accept_confirmation(
+        context: Any, params: types.ElicitRequestParams
+    ) -> types.ElicitResult:
+        return types.ElicitResult(action="accept", content={"confirm": True})
+
+    async with Client(make_server(read_only), elicitation_callback=accept_confirmation) as client:
         yield client
 
 

@@ -19,11 +19,13 @@ failures are mapped through :func:`~sophos_firewall_mcp.tools.tool_error`.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, TypeVar
+from typing import Annotated, Any, Callable, TypeVar
 from urllib.parse import quote
 
+from mcp.server.elicitation import ElicitationResult
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.resolve import Resolve
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ValidationError
 
@@ -46,9 +48,13 @@ from sophos_firewall_mcp.models.objects import (
 from sophos_firewall_mcp.tools import (
     ADDITIVE_ANNOTATIONS,
     DESTRUCTIVE_ANNOTATIONS,
+    DestructiveConfirmation,
     DomainAdapter,
+    Risk,
     ToolKind,
+    high_risk_confirmation,
     register_tool,
+    require_confirmation,
     tool_error,
 )
 
@@ -58,6 +64,21 @@ __all__ = [
     "ServicesAdapter",
     "register_service_objects_tools",
 ]
+
+#: A service object is referenced by rules by name, so editing its ports changes every
+#: active rule that already uses it.
+_CONFIRM_SERVICE_UPDATE = high_risk_confirmation(
+    "update the service",
+    lambda request: f"{request.id_or_name!r}",
+    "Rules that reference this service see the new port definition immediately.",
+)
+
+#: A group edit changes membership, and every rule that references the group follows it.
+_CONFIRM_SERVICE_GROUP_UPDATE = high_risk_confirmation(
+    "update the service group",
+    lambda request: f"{request.id_or_name!r}",
+    "Rules that reference this group see the new membership immediately.",
+)
 
 #: ``getAllServices`` / ``createService`` collection path.
 SERVICES_PATH = "/network/services"
@@ -215,7 +236,15 @@ async def service_create(request: ServiceCreate, ctx: Context[AppContext]) -> Se
     return await ServicesAdapter.from_context(ctx).create_service(request)
 
 
-async def service_update(request: ServiceUpdateInput, ctx: Context[AppContext]) -> Service:
+async def service_update(
+    request: ServiceUpdateInput,
+    confirmation: Annotated[
+        ElicitationResult[DestructiveConfirmation],
+        Resolve(_CONFIRM_SERVICE_UPDATE),
+    ],
+    ctx: Context[AppContext],
+) -> Service:
+    require_confirmation(confirmation, action="update the service")
     return await ServicesAdapter.from_context(ctx).update_service(request)
 
 
@@ -242,8 +271,14 @@ async def service_group_create(
 
 
 async def service_group_update(
-    request: ServiceGroupUpdateInput, ctx: Context[AppContext]
+    request: ServiceGroupUpdateInput,
+    confirmation: Annotated[
+        ElicitationResult[DestructiveConfirmation],
+        Resolve(_CONFIRM_SERVICE_GROUP_UPDATE),
+    ],
+    ctx: Context[AppContext],
 ) -> ServiceGroup:
+    require_confirmation(confirmation, action="update the service group")
     return await ServicesAdapter.from_context(ctx).update_service_group(request)
 
 
@@ -266,6 +301,7 @@ class _ToolSpec:
     kind: ToolKind
     handler: Callable[..., Any]
     annotations: ToolAnnotations | None = None
+    risk: Risk | None = None
 
 
 _TOOL_SPECS: tuple[_ToolSpec, ...] = (
@@ -312,6 +348,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=service_create,
         annotations=ADDITIVE_ANNOTATIONS,
+        risk=Risk.NORMAL,
     ),
     _ToolSpec(
         name="service_update",
@@ -325,6 +362,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=service_update,
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     ),
     _ToolSpec(
         name="service_delete",
@@ -337,6 +375,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=service_delete,
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.NORMAL,
     ),
     _ToolSpec(
         name="service_group_list",
@@ -372,6 +411,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=service_group_create,
         annotations=ADDITIVE_ANNOTATIONS,
+        risk=Risk.NORMAL,
     ),
     _ToolSpec(
         name="service_group_update",
@@ -384,6 +424,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=service_group_update,
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     ),
     _ToolSpec(
         name="service_group_delete",
@@ -396,6 +437,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=service_group_delete,
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.NORMAL,
     ),
 )
 
@@ -416,4 +458,5 @@ def register_service_objects_tools(server: MCPServer[AppContext], *, read_only: 
             title=spec.title,
             description=spec.description,
             annotations=spec.annotations,
+            risk=spec.risk,
         )(spec.handler)

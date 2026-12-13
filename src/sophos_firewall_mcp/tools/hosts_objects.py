@@ -25,11 +25,13 @@ appliance and nothing is deleted.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable, TypeVar
+from typing import Annotated, Any, Callable, TypeVar
 from urllib.parse import quote
 
+from mcp.server.elicitation import ElicitationResult
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.resolve import Resolve
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ValidationError
 
@@ -69,9 +71,13 @@ from sophos_firewall_mcp.models.objects import (
 from sophos_firewall_mcp.tools import (
     ADDITIVE_ANNOTATIONS,
     DESTRUCTIVE_ANNOTATIONS,
+    DestructiveConfirmation,
     DomainAdapter,
+    Risk,
     ToolKind,
+    high_risk_confirmation,
     register_tool,
+    require_confirmation,
     tool_error,
 )
 from sophos_firewall_mcp.tools.services_objects import register_service_objects_tools
@@ -88,6 +94,39 @@ __all__ = [
     "ObjectsAdapter",
     "register_objects_tools",
 ]
+
+#: An address object is referenced by rules by name, so editing its value changes every
+#: active rule that already uses it.
+_CONFIRM_ADDRESS_UPDATE = high_risk_confirmation(
+    "update the address object",
+    lambda request: f"{request.id_or_name!r}",
+    "Rules that reference this object see the new value immediately.",
+)
+
+_CONFIRM_ADDRESS_UPDATE_FQDN = high_risk_confirmation(
+    "update the FQDN address object",
+    lambda request: f"{request.id_or_name!r}",
+    "Rules that reference this object see the new FQDN immediately.",
+)
+
+#: A group edit changes membership, and every rule that references the group follows it.
+_CONFIRM_ADDRESS_GROUP_UPDATE = high_risk_confirmation(
+    "update the address group",
+    lambda request: f"{request.id_or_name!r}",
+    "Rules that reference this group see the new membership immediately.",
+)
+
+_CONFIRM_ADDRESS_GROUP_UPDATE_FQDN = high_risk_confirmation(
+    "update the FQDN address group",
+    lambda request: f"{request.id_or_name!r}",
+    "Rules that reference this group see the new membership immediately.",
+)
+
+_CONFIRM_MAC_ADDRESS_UPDATE = high_risk_confirmation(
+    "update the MAC address object",
+    lambda request: f"{request.id_or_name!r}",
+    "Rules that reference this MAC object see the new value immediately.",
+)
 
 #: ``getAllIpAddresses`` / ``createIpAddress`` collection path.
 IPV4_ADDRESSES_PATH = "/network/addresses/ipv4"
@@ -363,7 +402,15 @@ async def address_create(request: AddressCreateInput, ctx: Context[AppContext]) 
     return await ObjectsAdapter.from_context(ctx).create_address(request)
 
 
-async def address_update(request: AddressUpdateInput, ctx: Context[AppContext]) -> AddressResult:
+async def address_update(
+    request: AddressUpdateInput,
+    confirmation: Annotated[
+        ElicitationResult[DestructiveConfirmation],
+        Resolve(_CONFIRM_ADDRESS_UPDATE),
+    ],
+    ctx: Context[AppContext],
+) -> AddressResult:
+    require_confirmation(confirmation, action="update the address object")
     return await ObjectsAdapter.from_context(ctx).update_address(request)
 
 
@@ -388,8 +435,14 @@ async def address_create_fqdn(request: FqdnAddressCreate, ctx: Context[AppContex
 
 
 async def address_update_fqdn(
-    request: FqdnAddressUpdateInput, ctx: Context[AppContext]
+    request: FqdnAddressUpdateInput,
+    confirmation: Annotated[
+        ElicitationResult[DestructiveConfirmation],
+        Resolve(_CONFIRM_ADDRESS_UPDATE_FQDN),
+    ],
+    ctx: Context[AppContext],
 ) -> FqdnAddress:
+    require_confirmation(confirmation, action="update the FQDN address object")
     return await ObjectsAdapter.from_context(ctx).update_fqdn_address(request)
 
 
@@ -418,8 +471,14 @@ async def address_group_create(
 
 
 async def address_group_update(
-    request: AddressGroupUpdateInput, ctx: Context[AppContext]
+    request: AddressGroupUpdateInput,
+    confirmation: Annotated[
+        ElicitationResult[DestructiveConfirmation],
+        Resolve(_CONFIRM_ADDRESS_GROUP_UPDATE),
+    ],
+    ctx: Context[AppContext],
 ) -> AddressGroupOutput:
+    require_confirmation(confirmation, action="update the address group")
     return await ObjectsAdapter.from_context(ctx).update_address_group(request)
 
 
@@ -448,8 +507,14 @@ async def address_group_create_fqdn(
 
 
 async def address_group_update_fqdn(
-    request: FqdnAddressGroupUpdateInput, ctx: Context[AppContext]
+    request: FqdnAddressGroupUpdateInput,
+    confirmation: Annotated[
+        ElicitationResult[DestructiveConfirmation],
+        Resolve(_CONFIRM_ADDRESS_GROUP_UPDATE_FQDN),
+    ],
+    ctx: Context[AppContext],
 ) -> FqdnAddressGroup:
+    require_confirmation(confirmation, action="update the FQDN address group")
     return await ObjectsAdapter.from_context(ctx).update_fqdn_address_group(request)
 
 
@@ -478,8 +543,14 @@ async def mac_address_create(
 
 
 async def mac_address_update(
-    request: MacAddressUpdateInput, ctx: Context[AppContext]
+    request: MacAddressUpdateInput,
+    confirmation: Annotated[
+        ElicitationResult[DestructiveConfirmation],
+        Resolve(_CONFIRM_MAC_ADDRESS_UPDATE),
+    ],
+    ctx: Context[AppContext],
 ) -> MacAddressResult:
+    require_confirmation(confirmation, action="update the MAC address object")
     return await ObjectsAdapter.from_context(ctx).update_mac_address(request)
 
 
@@ -514,6 +585,7 @@ class _ToolSpec:
     kind: ToolKind
     handler: Callable[..., Any]
     annotations: ToolAnnotations | None = None
+    risk: Risk | None = None
 
 
 _TOOL_SPECS: tuple[_ToolSpec, ...] = (
@@ -555,6 +627,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=address_create,
         annotations=ADDITIVE_ANNOTATIONS,
+        risk=Risk.NORMAL,
     ),
     _ToolSpec(
         name="address_update",
@@ -568,6 +641,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=address_update,
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     ),
     _ToolSpec(
         name="address_delete",
@@ -581,6 +655,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=address_delete,
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.NORMAL,
     ),
     _ToolSpec(
         name="address_list_fqdn",
@@ -614,6 +689,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=address_create_fqdn,
         annotations=ADDITIVE_ANNOTATIONS,
+        risk=Risk.NORMAL,
     ),
     _ToolSpec(
         name="address_update_fqdn",
@@ -626,6 +702,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=address_update_fqdn,
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     ),
     _ToolSpec(
         name="address_delete_fqdn",
@@ -638,6 +715,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=address_delete_fqdn,
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.NORMAL,
     ),
     _ToolSpec(
         name="address_group_list",
@@ -676,6 +754,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=address_group_create,
         annotations=ADDITIVE_ANNOTATIONS,
+        risk=Risk.NORMAL,
     ),
     _ToolSpec(
         name="address_group_update",
@@ -689,6 +768,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=address_group_update,
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     ),
     _ToolSpec(
         name="address_group_delete",
@@ -702,6 +782,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=address_group_delete,
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.NORMAL,
     ),
     _ToolSpec(
         name="address_group_list_fqdn",
@@ -736,6 +817,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=address_group_create_fqdn,
         annotations=ADDITIVE_ANNOTATIONS,
+        risk=Risk.NORMAL,
     ),
     _ToolSpec(
         name="address_group_update_fqdn",
@@ -748,6 +830,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=address_group_update_fqdn,
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     ),
     _ToolSpec(
         name="address_group_delete_fqdn",
@@ -760,6 +843,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=address_group_delete_fqdn,
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.NORMAL,
     ),
     _ToolSpec(
         name="mac_address_list",
@@ -795,6 +879,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=mac_address_create,
         annotations=ADDITIVE_ANNOTATIONS,
+        risk=Risk.NORMAL,
     ),
     _ToolSpec(
         name="mac_address_update",
@@ -807,6 +892,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=mac_address_update,
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     ),
     _ToolSpec(
         name="mac_address_delete",
@@ -819,6 +905,7 @@ _TOOL_SPECS: tuple[_ToolSpec, ...] = (
         kind=ToolKind.MUTATION,
         handler=mac_address_delete,
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.NORMAL,
     ),
     _ToolSpec(
         name="country_group_list",
@@ -865,5 +952,6 @@ def register_objects_tools(server: MCPServer[AppContext], *, read_only: bool) ->
             title=spec.title,
             description=spec.description,
             annotations=spec.annotations,
+            risk=spec.risk,
         )(spec.handler)
     register_service_objects_tools(server, read_only=read_only)

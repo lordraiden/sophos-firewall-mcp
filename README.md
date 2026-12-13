@@ -143,7 +143,8 @@ one key across automations.
 > The MCP tool surface is **not** an authorization boundary. Tool annotations (`readOnlyHint`,
 > `destructiveHint`, `idempotentHint`, `openWorldHint`) are advisory metadata for the client; effective
 > authorization comes from the Sophos administrator profile, the API allowlist and your host-side
-> approval policy.
+> approval policy. The interactive confirmation on a `high` mutation is the same kind of client-side
+> approval step (see [Mutation risk policy](#mutation-risk-policy)), not an authorization decision.
 
 ## Tool surface
 
@@ -203,6 +204,47 @@ part of the published contract, so a test pins every mutation's pair.
   configured appliance, `true` only for the six tools whose result is produced by an entity
   the appliance does not own (DHCP leases, live sessions, live IPsec peers, the cellular
   carrier and the vendor's DNS Protection verdict).
+
+### Mutation risk policy
+
+Every one of the 38 mutations declares exactly one risk level when it is registered — by
+name in the code, never inferred from an HTTP verb or a CRUD name. A test pins the complete
+map, so a new mutation cannot ship unclassified, and registration refuses a level and a
+confirmation gate that disagree. The level decides whether the SDK asks the client before
+the handler body can send any REST request.
+
+- **`normal` (15 tools)** runs without an interactive confirmation. These are creates,
+  clones and deletes whose immediate effect cannot change an active decision: a rule or
+  clone created disabled does not match yet, an account created without policies or VPN
+  access cannot reach anything yet, and the appliance refuses a delete while a rule, NAT
+  rule or group still references the object, so an unreferenced delete cannot alter traffic.
+- **`high` (23 tools)** requires the client to confirm. High risk covers changes that can
+  directly alter active firewall/NAT policy, disrupt connectivity or management access,
+  change access in a security-relevant way, or terminate a live session:
+  - *Static (20):* `firewall_rule_update`, `firewall_rule_delete`, `firewall_rule_move`,
+    `firewall_rule_set_enabled`, `nat_rule_create`, `nat_rule_update`, `nat_rule_delete`,
+    `nat_rule_move`, `network_interface_update_vlan`, `network_interface_delete_vlan`,
+    `network_user_update`, `network_user_delete`, `live_user_disconnect`,
+    `address_update`, `address_update_fqdn`, `address_group_update`,
+    `address_group_update_fqdn`, `mac_address_update`, `service_update`,
+    `service_group_update`. Editing a referenced object changes every active rule that
+    already uses it; enabling or disabling a rule, moving it in the evaluation order, or
+    patching the rule base changes matching immediately.
+  - *Argument-conditional (3):* `firewall_rule_create` and `firewall_rule_clone` ask only
+    when `enabled=true`; `network_user_create` asks only when `policies` or `vpn_access` is
+    set. The predicate depends only on the validated request and is re-evaluated on every
+    multi-round-trip round, so the same arguments always reach the same decision.
+
+The question is delivered on both protocol eras without emulating a server-initiated
+request the negotiated protocol no longer supports: an `InputRequiredResult` round trip on
+the modern (`2026-07-28`) protocol and a standalone elicitation on the legacy handshake. It
+fails closed: no form-mode `elicitation` capability, a transport without a back channel, a
+decline, a cancel, or an `accept` without `confirm` aborts the call before any REST request.
+The resume state the SDK seals is bound to the tool, the canonical arguments, the
+authenticated principal and a TTL, and it is single-use, so a retry cannot execute the
+confirmed change twice. The gate is a human approval step, **not** an authorization
+boundary: the Sophos administrator profile, the API allowlist and the host-side policy
+remain the effective controls.
 
 ## Calling the tools
 
@@ -681,13 +723,14 @@ policy, including the threat model and residual risk, is in
   merged tool takes a required `ip_family` (`ipv4` or `ipv6`). The
   [migration table](docs/architecture/sophos-rest-api-redesign/MIGRATION-0.7.md) maps every removed
   name to its replacement and the `ip_family` value that reproduces the old behaviour.
-- **The four highest-blast-radius deletes require a client confirmation.** `firewall_rule_delete`,
-  `nat_rule_delete`, `network_user_delete` and `network_interface_delete_vlan` ask the client to
-  confirm and delete nothing unless it accepts. On the modern (`2026-07-28`) protocol the question is
-  an `InputRequiredResult` round trip; on the legacy handshake it is a standalone elicitation. A
-  client that declares no form-mode `elicitation` capability, or a transport that cannot carry the
-  question, gets a tool error and nothing is deleted. This is a deliberate precondition, not an
-  additive affordance: a non-interactive client cannot perform these four deletes.
+- **Every `high`-risk mutation requires a client confirmation.** The 23 tools listed in
+  [Mutation risk policy](#mutation-risk-policy) ask the client to confirm and change nothing unless it
+  accepts, including when the arguments make a conditional create or clone immediately effective. On
+  the modern (`2026-07-28`) protocol the question is an `InputRequiredResult` round trip; on the legacy
+  handshake it is a standalone elicitation. A client that declares no form-mode `elicitation`
+  capability, or a transport that cannot carry the question, gets a tool error and nothing is changed.
+  This is a deliberate precondition, not an additive affordance: a non-interactive client cannot
+  perform these 23 mutations.
 - **Input parameter naming is uniform as of 0.5.0.** Every published input property, at every depth,
   is snake_case (`page_size`, `name_contains`, `id_or_name`, `rule_type`, `reference_item`, …). The JSON
   body sent to the appliance is unchanged: each field keeps its Sophos wire alias. This was a breaking

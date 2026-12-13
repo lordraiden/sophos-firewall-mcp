@@ -80,15 +80,31 @@ from __future__ import annotations
 
 import re
 from enum import Enum
-from typing import Any, Callable, Protocol, Self, TypeVar
+from typing import (
+    Annotated,
+    Any,
+    Callable,
+    Protocol,
+    Self,
+    TypeVar,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
 
 from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.resolve import Resolve
 from mcp.types import ToolAnnotations
 
 from sophos_firewall_mcp.client import SophosRestClient
 from sophos_firewall_mcp.context import AppContext
 
-from .sdk_compat import IP_FAMILY_DESCRIPTION, flatten_arguments
+from .sdk_compat import (
+    IP_FAMILY_DESCRIPTION,
+    _registered_tool,
+    flatten_arguments,
+    registered_tool_names,
+)
 
 __all__ = [
     "ADDITIVE_ANNOTATIONS",
@@ -97,8 +113,10 @@ __all__ = [
     "OPEN_WORLD_TOOLS",
     "DomainAdapter",
     "DomainRegistrar",
+    "Risk",
     "ToolKind",
     "register_tool",
+    "registered_tool_risks",
 ]
 
 #: Tool names are lower snake_case and at most 64 characters (MCP tool-name guidance).
@@ -166,6 +184,33 @@ class ToolKind(Enum):
 
     READ = "read"
     MUTATION = "mutation"
+
+
+class Risk(Enum):
+    """Whether a mutation needs an interactive human confirmation before it runs.
+
+    Exactly two levels exist, and every mutation declares one explicitly at registration
+    (``risk=Risk.NORMAL`` or ``risk=Risk.HIGH``); the level is never inferred from an HTTP
+    verb or a CRUD name.
+
+    ``normal``
+        A configuration change that does not directly alter active traffic decisions,
+        network availability, management reachability or a live session. It runs without
+        an interactive confirmation.
+    ``high``
+        A change that can directly alter active firewall/NAT policy, disrupt connectivity
+        or management access, change access in a security-relevant way, or terminate a
+        live session. The handler must declare a
+        :func:`~sophos_firewall_mcp.tools.confirmations.high_risk_confirmation` gate, so
+        the SDK asks the client before the handler body can send any REST request.
+
+    The level is an approval gate, not an authorization boundary: the Sophos
+    administrator profile, the API allowlist and the host-side policy remain the effective
+    authorization controls.
+    """
+
+    NORMAL = "normal"
+    HIGH = "high"
 
 
 class DomainRegistrar(Protocol):
@@ -239,6 +284,7 @@ def register_tool(
     title: str,
     description: str,
     annotations: ToolAnnotations | None = None,
+    risk: Risk | None = None,
 ) -> Callable[[ToolHandlerT], ToolHandlerT]:
     """Register one tool under the project's contract.
 
@@ -258,6 +304,12 @@ def register_tool(
             :data:`OPEN_WORLD_TOOLS` unless the caller sets it explicitly. ``title`` is
             deliberately not copied into the annotations: the tool-level ``title`` is the
             one the spec's display precedence reads first, so a second copy is redundant.
+        risk: Required for a mutation and forbidden for a read-only tool. ``Risk.HIGH``
+            additionally requires the handler to declare a
+            :func:`~sophos_firewall_mcp.tools.confirmations.high_risk_confirmation` gate
+            (a ``Resolve``-injected confirmation parameter), and ``Risk.NORMAL`` rejects
+            one: the gate and the level cannot disagree. The declared level is stored on
+            the handler so :func:`registered_tool_risks` can read it back.
 
     Returns:
         A decorator that registers the function and returns it unchanged, so the handler
@@ -274,19 +326,27 @@ def register_tool(
     signature is unchanged, so the domain modules are unaffected.
 
     Raises:
-        ValueError: The metadata is invalid or the annotations contradict the kind.
+        ValueError: The metadata is invalid, the annotations contradict the kind, the
+            mutation is unclassified, or its confirmation gate disagrees with the level.
     """
     _check_metadata(name=name, title=title, description=description)
     resolved_annotations = _build_annotations(kind=kind, annotations=annotations, name=name)
+    _check_risk(kind=kind, risk=risk, name=name)
 
     if kind is ToolKind.MUTATION and read_only:
         # Read-only deployment: the mutation handler is never added to the registry.
         def skip(fn: ToolHandlerT) -> ToolHandlerT:
+            # The gate is checked in both modes: a high-risk handler that lost its gate is
+            # a misclassified tool even when this deployment does not register it.
+            _check_confirmation_gate(fn, risk=risk, name=name)
             return fn
 
         return skip
 
     def decorator(fn: ToolHandlerT) -> ToolHandlerT:
+        _check_confirmation_gate(fn, risk=risk, name=name)
+        if risk is not None:
+            setattr(fn, "__mcp_risk__", risk.value)
         server.add_tool(
             fn,
             name=name,
@@ -298,6 +358,75 @@ def register_tool(
         return fn
 
     return decorator
+
+
+def _check_risk(*, kind: ToolKind, risk: Risk | None, name: str) -> None:
+    """Require exactly one classification for a mutation and none for a read-only tool."""
+    if kind is ToolKind.MUTATION and risk is None:
+        raise ValueError(
+            f"mutation tool {name!r} must declare risk=Risk.NORMAL or risk=Risk.HIGH; the "
+            "two-level policy is explicit so a new mutation cannot ship unclassified"
+        )
+    if kind is ToolKind.READ and risk is not None:
+        raise ValueError(
+            f"read-only tool {name!r} must not declare a risk level; risk applies to "
+            "mutations only"
+        )
+
+
+def _confirmation_resolver(fn: ToolHandlerT, *, name: str) -> Callable[..., Any] | None:
+    """Return the resolver bound to ``fn``'s confirmation parameter, if it declares one."""
+    try:
+        hints = get_type_hints(fn, include_extras=True)
+    except Exception as exc:  # pragma: no cover - only a genuinely broken annotation
+        raise ValueError(
+            f"tool {name!r} annotations could not be resolved, so its risk gate cannot be "
+            f"verified: {exc}"
+        ) from exc
+    for annotation in hints.values():
+        if get_origin(annotation) is not Annotated:
+            continue
+        for metadata in get_args(annotation)[1:]:
+            if isinstance(metadata, Resolve):
+                return metadata.fn
+    return None
+
+
+def _check_confirmation_gate(fn: ToolHandlerT, *, risk: Risk | None, name: str) -> None:
+    """Reject a handler whose declared confirmation gate disagrees with its risk level."""
+    resolver = _confirmation_resolver(fn, name=name)
+    if risk is Risk.HIGH:
+        if resolver is None or getattr(resolver, "__mcp_risk__", None) != Risk.HIGH.value:
+            raise ValueError(
+                f"high-risk mutation {name!r} must declare a high_risk_confirmation gate "
+                "(an Annotated[ElicitationResult[DestructiveConfirmation], Resolve(...)] "
+                "parameter); without it the handler could reach the appliance without a "
+                "human confirmation"
+            )
+    elif resolver is not None:
+        raise ValueError(
+            f"normal-risk mutation {name!r} declares a confirmation gate; declare the tool "
+            "Risk.HIGH if the change needs a human confirmation"
+        )
+
+
+def registered_tool_risks(server: MCPServer[AppContext]) -> dict[str, Risk]:
+    """Return the risk level every registered mutation declared, keyed by tool name.
+
+    The level is read from the marker :func:`register_tool` stores on the handler, so a
+    test can pin the complete map against the surface the process actually builds instead
+    of against a second copy of the classification kept in the test.
+    """
+    risks: dict[str, Risk] = {}
+    for name in registered_tool_names(server):
+        tool = _registered_tool(server, name)
+        if tool is None:  # pragma: no cover - every registered name is in the registry
+            continue
+        marker = getattr(tool.fn, "__mcp_risk__", None)
+        if marker is None:
+            continue
+        risks[name] = Risk(marker)
+    return risks
 
 
 def _check_metadata(*, name: str, title: str, description: str) -> None:

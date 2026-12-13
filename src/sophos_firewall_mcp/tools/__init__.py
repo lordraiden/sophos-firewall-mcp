@@ -21,8 +21,10 @@ from __future__ import annotations
 
 from sophos_firewall_mcp.tools.confirmations import (
     CONFIRMATION_NOTE,
+    IRREVERSIBLE_IMPACT,
     DestructiveConfirmation,
     destructive_confirmation,
+    high_risk_confirmation,
     require_confirmation,
 )
 from sophos_firewall_mcp.tools.errors import tool_error
@@ -33,8 +35,10 @@ from sophos_firewall_mcp.tools.registration import (
     OPEN_WORLD_TOOLS,
     DomainAdapter,
     DomainRegistrar,
+    Risk,
     ToolKind,
     register_tool,
+    registered_tool_risks,
 )
 from sophos_firewall_mcp.tools.sdk_compat import (
     SUPPORTED_MCP_SDK_VERSION,
@@ -53,17 +57,21 @@ __all__ = [
     "CONFIRMATION_NOTE",
     "DESTRUCTIVE_ANNOTATIONS",
     "IP_FAMILY_DESCRIPTION",
+    "IRREVERSIBLE_IMPACT",
     "OPEN_WORLD_TOOLS",
     "SUPPORTED_MCP_SDK_VERSION",
     "DestructiveConfirmation",
     "DomainAdapter",
     "DomainRegistrar",
+    "Risk",
     "ToolKind",
     "destructive_confirmation",
+    "high_risk_confirmation",
     "register_tool",
     "registered_read_only_tool_names",
     "registered_tool_count",
     "registered_tool_names",
+    "registered_tool_risks",
     "require_confirmation",
     "trim_registered_output_schemas",
     "tool_error",
