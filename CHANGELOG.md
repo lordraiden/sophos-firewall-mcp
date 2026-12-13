@@ -5,6 +5,96 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-13
+
+**Minor release: every mutation now declares one of two risk levels, and the 24 changes that can
+alter active policy, network reachability, access or a live session require a client confirmation.**
+No tool is renamed, added or removed, no argument is removed, and the wire body is unchanged for
+every call that already worked. The surface stays at **112 tools** (74 read-only / 38 mutations:
+**24 high-risk and 14 normal**), and the `tools/list` catalog grows by **54 bytes** (493,965 →
+**494,019**) because one description now explains its question. The release is a minor bump for the
+same reason 0.8.0 was: the gate can refuse a call that 0.8.0 allowed. The four 0.8.0 deletes keep
+their exact behaviour; twenty more mutations join them, three of them only when their arguments make
+the change immediately effective.
+
+### Added
+
+- **A two-level mutation risk policy (`Risk.NORMAL` / `Risk.HIGH`).** Every one of the 38 mutations
+  declares its level explicitly at registration. The level is never inferred from an HTTP verb or a
+  CRUD name, the complete map is pinned by `tests/test_risk_policy.py`, and registration refuses an
+  unclassified mutation, a high-risk mutation without a confirmation gate, a high-risk mutation whose
+  gate is not marked high, a normal-risk mutation that declares a gate, and a read-only tool that
+  declares a risk. The pairing is checked on the read-only registration path too, so a deployment
+  that does not publish a mutation still cannot load it with a broken policy.
+- **Twenty further mutations ask the client to confirm before the handler body runs.** The static
+  additions are `firewall_rule_update`, `firewall_rule_delete`, `firewall_rule_move`,
+  `firewall_rule_set_enabled`, `nat_rule_create`, `nat_rule_update`, `nat_rule_delete`,
+  `nat_rule_move`, `network_interface_create_vlan`, `network_interface_update_vlan`,
+  `network_interface_delete_vlan`, `network_user_update`, `network_user_delete`,
+  `live_user_disconnect`, `address_update`, `address_update_fqdn`, `address_group_update`,
+  `address_group_update_fqdn`, `mac_address_update`, `service_update` and `service_group_update`.
+  Each question names the action, the object and the operational consequence (for example
+  “Reordering changes which rule matches first.” or “The rule stops matching traffic immediately.”)
+  and the gate fails closed: a declined or cancelled answer, an `accept` without `confirm`, a client
+  without form-mode `elicitation`, or a transport without a back channel aborts the call before any
+  REST request. The single-use MRTR `requestState` guard and the legacy standalone elicitation from
+  0.8.0 deliver the new questions unchanged.
+- **Three creates are argument-conditional.** `firewall_rule_create` and `firewall_rule_clone` ask
+  only when `enabled=true`; `network_user_create` asks only when `policies` or `vpn_access` is set.
+  A rule or clone created disabled and an account created without access settings run without a
+  question, because the call itself changes nothing active. The predicate depends only on the
+  validated request and is re-evaluated on every multi-round-trip round.
+- **The policy is documented and mechanically enforced.** [`README.md`](README.md) publishes the
+  complete static, conditional and normal lists and the rationale for each; the registration-time
+  checks and the map test make a future mutation fail loudly instead of shipping unclassified.
+  `tests/test_risk_policy.py` also checks that every high-risk handler calls
+  `require_confirmation(...)` before it touches an adapter, so a gate that is declared but never
+  checked cannot silently perform the change on a decline.
+
+### Changed
+
+- **`network_interface_create_vlan` is high-risk** (behaviour change). The API has no “create
+  disabled” shape: a VLAN created with a zone and an address joins the configuration immediately and
+  can become reachable, so the create now asks before creating it. The initial map had it as normal;
+  the independent review found the premise was not supported by the request model, and the release
+  follows the risk definition instead of the assumption.
+- **The NAT create question follows `enabled=`.** It no longer claims the rule is enabled when the
+  caller explicitly disables it: the impact sentence now says the rule is created disabled and does
+  not change NAT until it is enabled. `nat_rule_create` stays a static high-risk mutation because
+  `enabled` defaults to true and the create sends it.
+- **The four 0.8.0 gated deletes are unchanged.** Same confirmation schema, same two protocol
+  delivery paths, same fail-closed behaviour and same single-use resume state.
+- **Internal: the shared tool infrastructure and the audit composites were split.** #91 moved the
+  registration, confirmation, error and SDK-seam code out of `tools/__init__.py` into focused modules,
+  and #90 split `tools/audit.py` into `tools/audit/{shared,firewall_rules,connectivity,object_usage}.py`.
+  Neither changes a published tool name, description (except the VLAN create above), argument,
+  output schema, scan limit, prompt or resource; the pre-change surface baseline is byte-identical
+  apart from that one description.
+
+### Fixed
+
+- **The create-VLAN premise is honest.** The description no longer says a created interface is “not
+  enabled by this tool”; it says the interface joins its zone and, with an address, can become
+  reachable, and that the call asks first.
+- **The NAT create question is accurate for both `enabled` values** (see Changed).
+- **Documentation and test comments match the code**: the risk list in `tools/confirmations.py`, the
+  “historical alias” note, the stale `tools/audit.py` references in tests, the SDK compatibility test
+  description, and the read-only risk test which previously passed even if the read-only path skipped
+  the gate check.
+
+### Known limitations
+
+- **The confirmation gate requires a client that can answer it.** A client that declares no form-mode
+  `elicitation` capability, a `url`-only client, or a transport without a back-channel is refused on
+  the 24 high-risk mutations. That is the intended fail-closed behaviour, but it means a
+  non-interactive automation client cannot use those mutations at all.
+- **The conditional predicates are request-level.** `network_user_create` does not evaluate the group
+  it is given: a new account placed in a group that existing rules already authenticate can become
+  subject to those rules without a question. Create accounts with a least-privilege group and review
+  group-based policy separately.
+- **Firmware compatibility is unchanged**: the live evidence applies to SFOS 23.0.0 GA-Build371 only;
+  no release number changes that.
+
 ## [0.8.0] - 2026-11-17
 
 **Minor release: the four highest-blast-radius deletes now require a client confirmation and fail
