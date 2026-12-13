@@ -49,11 +49,15 @@ create a new rule each time. ``open_world_hint`` comes from the per-tool verdict
 :data:`sophos_firewall_mcp.tools.OPEN_WORLD_TOOLS`: a rule base is the appliance's own
 configuration, so every tool here is closed (``false``).
 
-``firewall_rule_delete`` requires an explicit client confirmation before the appliance is
-touched (:func:`sophos_firewall_mcp.tools.destructive_confirmation`). The question is
-delivered as an ``InputRequiredResult`` round trip on the modern (``2026-07-28``) protocol
-and as a standalone elicitation on the legacy handshake; a declined, cancelled or
-unanswerable confirmation aborts the call before any HTTP request is made.
+Every mutation that can change the active rule base is ``Risk.HIGH`` and requires an
+explicit client confirmation before the appliance is touched
+(:func:`sophos_firewall_mcp.tools.high_risk_confirmation`): update, delete, move,
+set_enabled and, only when ``enabled=true`` makes the rule immediately effective, create
+and clone. A rule created or cloned disabled is ``Risk.NORMAL`` and asks nothing. The
+question is delivered as an ``InputRequiredResult`` round trip on the modern
+(``2026-07-28``) protocol and as a standalone elicitation on the legacy handshake; a
+declined, cancelled or unanswerable confirmation aborts the call before any HTTP request
+is made.
 """
 
 from __future__ import annotations
@@ -94,8 +98,9 @@ from sophos_firewall_mcp.tools import (
     DESTRUCTIVE_ANNOTATIONS,
     DestructiveConfirmation,
     DomainAdapter,
+    Risk,
     ToolKind,
-    destructive_confirmation,
+    high_risk_confirmation,
     register_tool,
     require_confirmation,
     tool_error,
@@ -109,9 +114,54 @@ def _firewall_rule_delete_target(request: DeleteFirewallRuleInput) -> str:
     return f"{request.id_or_name!r} from the {request.ip_family} rule base"
 
 
+def _firewall_rule_target(request: Any, name: str) -> str:
+    """The object a rule-scoped confirmation names."""
+    return f"{name!r} in the {request.ip_family} rule base"
+
+
 #: The resolver that asks the client to confirm ``firewall_rule_delete``.
-_CONFIRM_FIREWALL_RULE_DELETE = destructive_confirmation(
+_CONFIRM_FIREWALL_RULE_DELETE = high_risk_confirmation(
     "delete the firewall rule", _firewall_rule_delete_target
+)
+
+#: A rule created or cloned disabled changes nothing yet, so the question is asked only
+#: when ``enabled=true`` activates it in the same call.
+_CONFIRM_FIREWALL_RULE_CREATE = high_risk_confirmation(
+    "create the firewall rule",
+    lambda request: _firewall_rule_target(request, request.name),
+    "The rule is created enabled and can match traffic immediately.",
+    when=lambda request: request.enabled,
+)
+
+_CONFIRM_FIREWALL_RULE_UPDATE = high_risk_confirmation(
+    "update the firewall rule",
+    lambda request: _firewall_rule_target(request, request.id_or_name),
+    "The change applies to the active rule base immediately.",
+)
+
+_CONFIRM_FIREWALL_RULE_MOVE = high_risk_confirmation(
+    "move the firewall rule",
+    lambda request: _firewall_rule_target(request, request.name),
+    "Reordering changes which rule matches first.",
+)
+
+_CONFIRM_FIREWALL_RULE_SET_ENABLED = high_risk_confirmation(
+    "change the enabled state of the firewall rule",
+    lambda request: _firewall_rule_target(request, request.id_or_name),
+    lambda request: (
+        "The rule starts matching traffic immediately."
+        if request.enabled
+        else "The rule stops matching traffic immediately."
+    ),
+)
+
+_CONFIRM_FIREWALL_RULE_CLONE = high_risk_confirmation(
+    "clone the firewall rule",
+    lambda request: (
+        f"{request.source!r} to {request.name!r} in the {request.ip_family} rule base"
+    ),
+    "The clone is created enabled and can match traffic immediately.",
+    when=lambda request: request.enabled,
 )
 
 #: Collection path of the IPv4 rules (``getAllFirewallRulesIpv4`` / ``createFirewallRuleIpv4``).
@@ -536,10 +586,17 @@ def register_firewall_tools(server: MCPServer[AppContext], *, read_only: bool) -
             "are out of scope. Returns the created rule with its applied enabled state."
         ),
         annotations=ADDITIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     )
     async def firewall_rule_create(
-        request: CreateFirewallRuleInput, ctx: Context[AppContext]
+        request: CreateFirewallRuleInput,
+        confirmation: Annotated[
+            ElicitationResult[DestructiveConfirmation],
+            Resolve(_CONFIRM_FIREWALL_RULE_CREATE),
+        ],
+        ctx: Context[AppContext],
     ) -> FirewallRuleOutput:
+        require_confirmation(confirmation, action="create the firewall rule")
         return await FirewallRuleAdapter.from_context(ctx).create_rule(request)
 
     @register_tool(
@@ -556,10 +613,17 @@ def register_firewall_tools(server: MCPServer[AppContext], *, read_only: bool) -
             "by idOrName. Returns the updated rule."
         ),
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     )
     async def firewall_rule_update(
-        request: UpdateFirewallRuleInput, ctx: Context[AppContext]
+        request: UpdateFirewallRuleInput,
+        confirmation: Annotated[
+            ElicitationResult[DestructiveConfirmation],
+            Resolve(_CONFIRM_FIREWALL_RULE_UPDATE),
+        ],
+        ctx: Context[AppContext],
     ) -> FirewallRuleOutput:
+        require_confirmation(confirmation, action="update the firewall rule")
         return await FirewallRuleAdapter.from_context(ctx).update_rule(request)
 
     @register_tool(
@@ -575,6 +639,7 @@ def register_firewall_tools(server: MCPServer[AppContext], *, read_only: bool) -
             f"{CONFIRMATION_NOTE} Returns whether the appliance confirmed the deletion."
         ),
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     )
     async def firewall_rule_delete(
         request: DeleteFirewallRuleInput,
@@ -601,10 +666,17 @@ def register_firewall_tools(server: MCPServer[AppContext], *, read_only: bool) -
             "changes which rule matches first."
         ),
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     )
     async def firewall_rule_move(
-        request: MoveFirewallRuleInput, ctx: Context[AppContext]
+        request: MoveFirewallRuleInput,
+        confirmation: Annotated[
+            ElicitationResult[DestructiveConfirmation],
+            Resolve(_CONFIRM_FIREWALL_RULE_MOVE),
+        ],
+        ctx: Context[AppContext],
     ) -> MoveFirewallRuleOutput:
+        require_confirmation(confirmation, action="move the firewall rule")
         return await FirewallRuleAdapter.from_context(ctx).move_rule(request)
 
     @register_tool(
@@ -621,10 +693,17 @@ def register_firewall_tools(server: MCPServer[AppContext], *, read_only: bool) -
             "applied enabled state."
         ),
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     )
     async def firewall_rule_set_enabled(
-        request: SetFirewallRuleEnabledInput, ctx: Context[AppContext]
+        request: SetFirewallRuleEnabledInput,
+        confirmation: Annotated[
+            ElicitationResult[DestructiveConfirmation],
+            Resolve(_CONFIRM_FIREWALL_RULE_SET_ENABLED),
+        ],
+        ctx: Context[AppContext],
     ) -> FirewallRuleOutput:
+        require_confirmation(confirmation, action="change the enabled state of the firewall rule")
         return await FirewallRuleAdapter.from_context(ctx).set_enabled(request)
 
     @register_tool(
@@ -644,8 +723,15 @@ def register_firewall_tools(server: MCPServer[AppContext], *, read_only: bool) -
         # A clone only adds a rule: the source is read, never modified, so the operation is
         # additive. It is not idempotent because a repeat creates a second copy.
         annotations=ADDITIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     )
     async def firewall_rule_clone(
-        request: CloneFirewallRuleInput, ctx: Context[AppContext]
+        request: CloneFirewallRuleInput,
+        confirmation: Annotated[
+            ElicitationResult[DestructiveConfirmation],
+            Resolve(_CONFIRM_FIREWALL_RULE_CLONE),
+        ],
+        ctx: Context[AppContext],
     ) -> FirewallRuleOutput:
+        require_confirmation(confirmation, action="clone the firewall rule")
         return await FirewallRuleAdapter.from_context(ctx).clone_rule(request)

@@ -1,11 +1,20 @@
-"""The destructive-confirmation gate for the highest-blast-radius deletes.
+"""The two-level mutation risk gate.
 
-The four highest-blast-radius deletes -- ``firewall_rule_delete``, ``nat_rule_delete``,
-``network_user_delete`` and ``network_interface_delete_vlan`` -- require an explicit
-client confirmation before the appliance is touched. Each handler declares a
-``Resolve``-injected confirmation parameter (:func:`destructive_confirmation`), so the SDK
-asks the question *before* the handler body runs and the body only executes once the
-client has accepted.
+A mutation declared ``Risk.NORMAL`` runs without an interactive confirmation. A mutation
+declared ``Risk.HIGH`` declares a ``Resolve``-injected confirmation parameter built by
+:func:`high_risk_confirmation`, so the SDK asks the client *before* the handler body runs
+and the body only executes once the client has accepted. The level is declared explicitly
+per mutation at registration (:class:`~sophos_firewall_mcp.tools.registration.Risk`) and
+is never inferred from an HTTP verb or a CRUD name.
+
+A high-risk change is one that can directly alter active firewall/NAT policy, disrupt
+connectivity or management access, change access in a security-relevant way, or terminate
+a live session: the four original deletes, every JSON Merge Patch update of a rule, object,
+group, service or account that an active policy may reference, the two moves, the
+enable/disable flip and the live-session disconnect. A create that leaves the object
+disabled or grants no access is ``normal``. Three creates are argument-conditional: they
+ask only when the arguments make the change immediately effective (``enabled=true`` on a
+firewall-rule create or clone, access settings on a network-user create).
 
 The question is delivered on both protocol eras without emulating a server-initiated
 request the negotiated protocol no longer supports:
@@ -25,8 +34,12 @@ The SDK seals the resume state and binds it to the tool name, the canonical argu
 authenticated principal and a TTL, so a resumed call can only execute the originally
 confirmed target; a missing, malformed, expired or mismatched state is rejected before the
 handler runs. The state is also single-use: :mod:`sophos_firewall_mcp.mrtr` refuses a
-second use of the same sealed token, so a retry cannot execute the confirmed delete twice
-(:data:`CONFIRMATION_NOTE` is the model-facing summary).
+second use of the same sealed token, so a retry cannot execute the confirmed change twice
+(:data:`CONFIRMATION_NOTE` is the model-facing summary the delete descriptions carry).
+
+The confirmation is a human approval gate, not an authorization boundary: the Sophos
+administrator profile, the API allowlist and the host-side policy remain the effective
+authorization controls.
 """
 
 from __future__ import annotations
@@ -45,15 +58,21 @@ from mcp.server.mcpserver.resolve import Elicit
 from pydantic import BaseModel, Field
 
 from sophos_firewall_mcp.context import AppContext
+from sophos_firewall_mcp.tools.registration import Risk
 
 __all__ = [
     "CONFIRMATION_NOTE",
     "DestructiveConfirmation",
+    "IRREVERSIBLE_IMPACT",
     "destructive_confirmation",
+    "high_risk_confirmation",
     "require_confirmation",
 ]
 
-#: The confirmation sentence the four gated delete descriptions carry.
+#: The impact sentence every delete asks with: a delete removes stored configuration.
+IRREVERSIBLE_IMPACT = "This is irreversible and cannot be undone."
+
+#: The confirmation sentence the gated delete descriptions carry.
 #:
 #: The gate is a precondition, not an affordance: the call asks the client to confirm and
 #: deletes nothing unless the client accepts. The question is delivered as an
@@ -71,9 +90,9 @@ CONFIRMATION_NOTE = (
 
 
 class DestructiveConfirmation(BaseModel):
-    """Confirm the deletion.
+    """Confirm the change.
 
-    Set confirm to true to perform the deletion, or false to abort without changing the
+    Set confirm to true to perform the change, or false to abort without changing the
     appliance.
     """
 
@@ -83,8 +102,7 @@ class DestructiveConfirmation(BaseModel):
     # prose; this implementation note stays out of it.
     confirm: bool = Field(
         description=(
-            "Set true to perform the deletion; set false to abort without changing the "
-            "appliance."
+            "Set true to perform the change; set false to abort without changing the " "appliance."
         )
     )
 
@@ -93,7 +111,7 @@ def _client_can_elicit(ctx: Context[AppContext]) -> bool:
     """Whether the connected client declared the form-mode elicitation capability.
 
     A client that declared nothing (``client_capabilities`` is ``None``) or declared no
-    ``elicitation`` capability cannot be asked, and the destructive call must fail closed
+    ``elicitation`` capability cannot be asked, and the gated call must fail closed
     rather than proceed unconfirmed. The attribute is read defensively because a resolver
     is also called directly in tests with a stub context.
 
@@ -115,27 +133,33 @@ def _client_can_elicit(ctx: Context[AppContext]) -> bool:
     return getattr(elicitation, "url", None) is None
 
 
-def _confirmation_message(action: str, target: str) -> str:
-    """The one question every gated delete asks."""
-    return f"Confirm: {action} {target}. This is irreversible and cannot be undone."
+def _confirmation_message(action: str, target: str, impact: str) -> str:
+    """The question one gated change asks: what happens, to what, and why it matters."""
+    return f"Confirm: {action} {target}. {impact}"
 
 
-def destructive_confirmation(
+def high_risk_confirmation(
     action: str,
     target: Callable[[Any], str],
-) -> Callable[[Any, Context[AppContext]], Awaitable[Elicit[DestructiveConfirmation]]]:
-    """Build the resolver that asks the client to confirm one destructive call.
+    impact: str | Callable[[Any], str] = IRREVERSIBLE_IMPACT,
+    *,
+    when: Callable[[Any], bool] | None = None,
+) -> Callable[
+    [Any, Context[AppContext]],
+    Awaitable[Elicit[DestructiveConfirmation] | DestructiveConfirmation],
+]:
+    """Build the resolver that asks the client to confirm one high-risk change.
 
     Use the returned resolver as a tool parameter::
 
-        async def firewall_rule_delete(
-            request: DeleteFirewallRuleInput,
+        async def firewall_rule_set_enabled(
+            request: SetFirewallRuleEnabledInput,
             confirmation: Annotated[
-                ElicitationResult[DestructiveConfirmation], Resolve(_CONFIRM_DELETE)
+                ElicitationResult[DestructiveConfirmation], Resolve(_CONFIRM_SET_ENABLED)
             ],
             ctx: Context[AppContext],
-        ) -> DeleteFirewallRuleOutput:
-            require_confirmation(confirmation, action="delete the firewall rule")
+        ) -> FirewallRuleOutput:
+            require_confirmation(confirmation, action="change the enabled state")
             ...
 
     The SDK runs the resolver before the handler body. On the modern ``2026-07-28``
@@ -148,30 +172,52 @@ def destructive_confirmation(
         action: What is about to happen, phrased as a verb and object, e.g.
             ``"delete the firewall rule"``.
         target: Builds the object description from the validated request, e.g.
-            ``"'allow-lan-to-wan' from the ipv4 rule base"``.
+            ``"'allow-lan-to-wan' in the ipv4 rule base"``.
+        impact: The operational consequence shown after the target. Pass a callable when
+            the consequence depends on the arguments, e.g. the enable/disable flip. The
+            default is the delete sentence, "This is irreversible and cannot be undone."
+        when: Argument-dependent predicate for the three creates whose effect is decided
+            by the request. When it returns false the change is not immediately effective
+            (a rule created disabled, an account created without access settings), so the
+            resolver returns an accepted outcome without asking. The predicate must depend
+            only on the validated request: the resolver is re-run on every MRTR round and
+            must reach the same decision for the same arguments.
 
     Returns:
         An async resolver taking the tool's ``request`` argument and the SDK context.
     """
 
-    async def resolve(request: Any, ctx: Context[AppContext]) -> Elicit[DestructiveConfirmation]:
+    async def resolve(
+        request: Any, ctx: Context[AppContext]
+    ) -> Elicit[DestructiveConfirmation] | DestructiveConfirmation:
+        if when is not None and not when(request):
+            # Nothing to ask: the effect is not immediate, so the normal-risk path applies.
+            # The SDK accepts a plain return value and wraps it as an accepted outcome.
+            return DestructiveConfirmation(confirm=True)
         if not _client_can_elicit(ctx):
             raise ToolError(
                 f"{action} requires confirmation, but the client did not declare form-mode "
                 "elicitation support; nothing was changed"
             )
+        detail = impact(request) if callable(impact) else impact
         return Elicit(
-            message=_confirmation_message(action, target(request)),
+            message=_confirmation_message(action, target(request), detail),
             schema=DestructiveConfirmation,
         )
 
+    setattr(resolve, "__mcp_risk__", Risk.HIGH.value)
     return resolve
+
+
+#: The historical name of :func:`high_risk_confirmation`, kept because the four original
+#: delete handlers and their tests import it. New call sites use the accurate name.
+destructive_confirmation = high_risk_confirmation
 
 
 def require_confirmation(
     outcome: ElicitationResult[DestructiveConfirmation], *, action: str
 ) -> None:
-    """Abort unless the client accepted and confirmed the destructive call.
+    """Abort unless the client accepted and confirmed the high-risk change.
 
     Call this first in a gated handler body. The body only runs after the resolver has an
     outcome, so a decline or cancel reaches this function instead of the adapter; raising

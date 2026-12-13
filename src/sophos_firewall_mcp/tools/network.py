@@ -59,8 +59,9 @@ from sophos_firewall_mcp.tools import (
     DESTRUCTIVE_ANNOTATIONS,
     DestructiveConfirmation,
     DomainAdapter,
+    Risk,
     ToolKind,
-    destructive_confirmation,
+    high_risk_confirmation,
     register_tool,
     require_confirmation,
     tool_error,
@@ -77,8 +78,15 @@ def _network_interface_delete_target(request: models.NetworkInterfaceDeleteVlanI
 
 
 #: The resolver that asks the client to confirm ``network_interface_delete_vlan``.
-_CONFIRM_NETWORK_INTERFACE_DELETE = destructive_confirmation(
+_CONFIRM_NETWORK_INTERFACE_DELETE = high_risk_confirmation(
     "delete the VLAN interface", _network_interface_delete_target
+)
+
+#: An interface update can change the address, zone or MTU a live path depends on.
+_CONFIRM_NETWORK_INTERFACE_UPDATE = high_risk_confirmation(
+    "update the VLAN interface",
+    lambda request: f"{request.id_or_name!r}",
+    "The change can disrupt connectivity or management access through the interface.",
 )
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
@@ -382,6 +390,7 @@ def register_network_tools(server: MCPServer[AppContext], *, read_only: bool) ->
             "exposes no enable/disable operation for interfaces."
         ),
         annotations=ADDITIVE_ANNOTATIONS,
+        risk=Risk.NORMAL,
     )
     async def network_interface_create_vlan(
         request: models.NetworkInterfaceCreateVlanInput, ctx: Context[AppContext]
@@ -403,10 +412,17 @@ def register_network_tools(server: MCPServer[AppContext], *, read_only: bool) ->
             "is exposed."
         ),
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     )
     async def network_interface_update_vlan(
-        request: models.NetworkInterfaceUpdateVlanInput, ctx: Context[AppContext]
+        request: models.NetworkInterfaceUpdateVlanInput,
+        confirmation: Annotated[
+            ElicitationResult[DestructiveConfirmation],
+            Resolve(_CONFIRM_NETWORK_INTERFACE_UPDATE),
+        ],
+        ctx: Context[AppContext],
     ) -> models.NetworkInterface:
+        require_confirmation(confirmation, action="update the VLAN interface")
         payload = await NetworkAdapter.from_context(ctx).update_vlan(request)
         return _project(payload, models.NetworkInterface, INTERFACES_PATH)
 
@@ -426,6 +442,7 @@ def register_network_tools(server: MCPServer[AppContext], *, read_only: bool) ->
             "delete has no further effect, and an already-absent interface reports not found."
         ),
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     )
     async def network_interface_delete_vlan(
         request: models.NetworkInterfaceDeleteVlanInput,

@@ -70,8 +70,9 @@ from sophos_firewall_mcp.tools import (
     DESTRUCTIVE_ANNOTATIONS,
     DestructiveConfirmation,
     DomainAdapter,
+    Risk,
     ToolKind,
-    destructive_confirmation,
+    high_risk_confirmation,
     register_tool,
     require_confirmation,
     tool_error,
@@ -85,8 +86,34 @@ def _nat_rule_delete_target(request: NatRuleDeleteInput) -> str:
     return f"{request.id_or_name!r} from the {request.ip_family} NAT rule base"
 
 
+def _nat_rule_target(request: Any, name: str) -> str:
+    """The object a NAT-scoped confirmation names."""
+    return f"{name!r} in the {request.ip_family} NAT rule base"
+
+
 #: The resolver that asks the client to confirm ``nat_rule_delete``.
-_CONFIRM_NAT_RULE_DELETE = destructive_confirmation("delete the NAT rule", _nat_rule_delete_target)
+_CONFIRM_NAT_RULE_DELETE = high_risk_confirmation("delete the NAT rule", _nat_rule_delete_target)
+
+#: ``enabled`` defaults to true and the create always sends it, so a created NAT rule can
+#: change translation immediately.
+_CONFIRM_NAT_RULE_CREATE = high_risk_confirmation(
+    "create the NAT rule",
+    lambda request: _nat_rule_target(request, request.name),
+    "The rule is created enabled and can change NAT immediately.",
+)
+
+_CONFIRM_NAT_RULE_UPDATE = high_risk_confirmation(
+    "update the NAT rule",
+    lambda request: _nat_rule_target(request, request.id_or_name),
+    "The change applies to active NAT matching immediately.",
+)
+
+_CONFIRM_NAT_RULE_MOVE = high_risk_confirmation(
+    "move the NAT rule",
+    lambda request: _nat_rule_target(request, request.name),
+    "Reordering changes which NAT rule matches first.",
+)
+
 
 OutputT = TypeVar("OutputT")
 
@@ -328,10 +355,17 @@ def register_nat_tools(server: MCPServer[AppContext], *, read_only: bool) -> Non
             "moved or enabled by a follow-up call."
         ),
         annotations=ADDITIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     )
     async def nat_rule_create(
-        request: NatRuleCreateInput, ctx: Context[AppContext]
+        request: NatRuleCreateInput,
+        confirmation: Annotated[
+            ElicitationResult[DestructiveConfirmation],
+            Resolve(_CONFIRM_NAT_RULE_CREATE),
+        ],
+        ctx: Context[AppContext],
     ) -> NatRuleOutput:
+        require_confirmation(confirmation, action="create the NAT rule")
         path = IPV6_RULES_PATH if request.ip_family == "ipv6" else IPV4_RULES_PATH
         return await NatAdapter.from_context(ctx).create_rule(path, request)
 
@@ -349,10 +383,17 @@ def register_nat_tools(server: MCPServer[AppContext], *, read_only: bool) -> Non
             "optional property. Provide at least one field besides id_or_name."
         ),
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     )
     async def nat_rule_update(
-        request: NatRuleUpdateInput, ctx: Context[AppContext]
+        request: NatRuleUpdateInput,
+        confirmation: Annotated[
+            ElicitationResult[DestructiveConfirmation],
+            Resolve(_CONFIRM_NAT_RULE_UPDATE),
+        ],
+        ctx: Context[AppContext],
     ) -> NatRuleOutput:
+        require_confirmation(confirmation, action="update the NAT rule")
         path = IPV6_RULES_PATH if request.ip_family == "ipv6" else IPV4_RULES_PATH
         return await NatAdapter.from_context(ctx).update_rule(path, request)
 
@@ -369,6 +410,7 @@ def register_nat_tools(server: MCPServer[AppContext], *, read_only: bool) -> Non
             f"{CONFIRMATION_NOTE} Bulk delete is not exposed."
         ),
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     )
     async def nat_rule_delete(
         request: NatRuleDeleteInput,
@@ -396,9 +438,16 @@ def register_nat_tools(server: MCPServer[AppContext], *, read_only: bool) -> Non
             "which rule matches first."
         ),
         annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
     )
     async def nat_rule_move(
-        request: NatRuleMoveInput, ctx: Context[AppContext]
+        request: NatRuleMoveInput,
+        confirmation: Annotated[
+            ElicitationResult[DestructiveConfirmation],
+            Resolve(_CONFIRM_NAT_RULE_MOVE),
+        ],
+        ctx: Context[AppContext],
     ) -> NatRuleMoveOutput:
+        require_confirmation(confirmation, action="move the NAT rule")
         path = IPV6_MOVE_PATH if request.ip_family == "ipv6" else IPV4_MOVE_PATH
         return await NatAdapter.from_context(ctx).move_rule(path, request)

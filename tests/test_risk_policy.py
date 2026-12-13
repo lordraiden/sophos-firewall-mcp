@@ -1,0 +1,483 @@
+"""The two-level mutation risk policy (issue #16).
+
+Every mutation declares exactly one level at registration. ``normal`` mutations run
+without an interactive confirmation; ``high`` mutations must also declare a
+:func:`~sophos_firewall_mcp.tools.high_risk_confirmation` gate, so the handler body cannot
+reach the appliance before the client accepts. This module pins the complete map against
+the surface the server actually publishes, exercises the registration-time enforcement of
+the declaration/gate pairing, and proves end to end that a decline sends no request while
+an accept performs exactly the one request.
+
+The map is deliberately a literal: changing a tool's level or adding a mutation must be a
+reviewed change to this file, not a silent consequence of an HTTP verb.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+import httpx
+import pytest
+import respx
+from mcp import Client, types
+from mcp.server.elicitation import ElicitationResult
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.resolve import Elicit, Resolve
+from pydantic import BaseModel, ConfigDict
+
+from sophos_firewall_mcp.config import Settings
+from sophos_firewall_mcp.context import AppContext
+from sophos_firewall_mcp.models.firewall import SetFirewallRuleEnabledInput
+from sophos_firewall_mcp.server import create_server
+from sophos_firewall_mcp.tools import (
+    ADDITIVE_ANNOTATIONS,
+    DESTRUCTIVE_ANNOTATIONS,
+    DestructiveConfirmation,
+    Risk,
+    ToolKind,
+    high_risk_confirmation,
+    register_tool,
+    registered_tool_risks,
+    require_confirmation,
+)
+from sophos_firewall_mcp.tools.firewall_rules import _CONFIRM_FIREWALL_RULE_SET_ENABLED
+
+HOST = "192.0.2.10"
+KEY = "sfos_test_key_0123456789abcdef"
+BASE = f"https://{HOST}:4444/api/firewall-config/v1"
+
+#: The complete classification, pinned by name. 38 mutations: 23 high, 15 normal.
+EXPECTED_RISK: dict[str, Risk] = {
+    # Firewall rule base: every change that can affect matching asks first. A create or
+    # clone is asked only when it is enabled in the same call.
+    "firewall_rule_create": Risk.HIGH,
+    "firewall_rule_update": Risk.HIGH,
+    "firewall_rule_delete": Risk.HIGH,
+    "firewall_rule_move": Risk.HIGH,
+    "firewall_rule_set_enabled": Risk.HIGH,
+    "firewall_rule_clone": Risk.HIGH,
+    # NAT rule base: a created rule is enabled by default, so the create asks too.
+    "nat_rule_create": Risk.HIGH,
+    "nat_rule_update": Risk.HIGH,
+    "nat_rule_delete": Risk.HIGH,
+    "nat_rule_move": Risk.HIGH,
+    # Interfaces can carry management or transit traffic; creating a disabled interface
+    # cannot.
+    "network_interface_create_vlan": Risk.NORMAL,
+    "network_interface_update_vlan": Risk.HIGH,
+    "network_interface_delete_vlan": Risk.HIGH,
+    # Accounts: a create without policies or VPN access cannot reach anything yet.
+    "network_user_create": Risk.HIGH,
+    "network_user_update": Risk.HIGH,
+    "network_user_delete": Risk.HIGH,
+    "live_user_disconnect": Risk.HIGH,
+    # Address objects: editing a referenced object changes every active rule that uses it.
+    "address_create": Risk.NORMAL,
+    "address_update": Risk.HIGH,
+    "address_delete": Risk.NORMAL,
+    "address_create_fqdn": Risk.NORMAL,
+    "address_update_fqdn": Risk.HIGH,
+    "address_delete_fqdn": Risk.NORMAL,
+    "address_group_create": Risk.NORMAL,
+    "address_group_update": Risk.HIGH,
+    "address_group_delete": Risk.NORMAL,
+    "address_group_create_fqdn": Risk.NORMAL,
+    "address_group_update_fqdn": Risk.HIGH,
+    "address_group_delete_fqdn": Risk.NORMAL,
+    "mac_address_create": Risk.NORMAL,
+    "mac_address_update": Risk.HIGH,
+    "mac_address_delete": Risk.NORMAL,
+    # Services and groups: same referenced-object reasoning.
+    "service_create": Risk.NORMAL,
+    "service_update": Risk.HIGH,
+    "service_delete": Risk.NORMAL,
+    "service_group_create": Risk.NORMAL,
+    "service_group_update": Risk.HIGH,
+    "service_group_delete": Risk.NORMAL,
+}
+
+HIGH_RISK_TOOLS = {name for name, risk in EXPECTED_RISK.items() if risk is Risk.HIGH}
+
+
+def make_settings(*, read_only: bool = False) -> Settings:
+    return Settings(
+        host=HOST,
+        port=4444,
+        api_key=KEY,
+        verify_ssl=False,
+        timeout=5.0,
+        read_only_mode=read_only,
+    )
+
+
+def make_server(*, read_only: bool = False) -> Any:
+    return create_server(make_settings(read_only=read_only))
+
+
+@pytest.fixture
+def router() -> Any:
+    with respx.mock(assert_all_called=False) as mocked:
+        yield mocked
+
+
+# -- The pinned map --------------------------------------------------------------------
+
+
+def test_the_complete_map_is_pinned() -> None:
+    """The server's declared map must equal this literal, level by level."""
+    declared = registered_tool_risks(make_server())
+
+    assert declared == EXPECTED_RISK
+    assert len(declared) == 38
+    assert len(HIGH_RISK_TOOLS) == 23
+
+
+async def test_every_registered_mutation_is_classified() -> None:
+    """No registered mutation can escape the map, and no map entry is stale."""
+    tools = {tool.name: tool for tool in await make_server().list_tools()}
+    mutations = {
+        name
+        for name, tool in tools.items()
+        if tool.annotations is not None and tool.annotations.read_only_hint is False
+    }
+
+    assert mutations == set(EXPECTED_RISK)
+
+
+def test_a_read_only_deployment_still_validates_every_gate() -> None:
+    """The gate/level pairing is checked even for mutations this deployment omits."""
+    server = make_server(read_only=True)
+
+    assert registered_tool_risks(server) == {}
+
+
+# -- Registration-time enforcement -----------------------------------------------------
+
+
+class EchoInput(BaseModel):
+    """A closed request model for the synthetic handlers."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = "synthetic"
+
+
+class EchoOutput(BaseModel):
+    """A minimal structured output."""
+
+    ok: bool = True
+
+
+async def _markerless_resolver(request: Any, ctx: Any) -> DestructiveConfirmation:
+    """A resolver that returns a plain outcome and never carries the high-risk marker."""
+    return DestructiveConfirmation(confirm=True)
+
+
+_GATED_RESOLVER = high_risk_confirmation("update the synthetic object", lambda request: "it")
+
+
+def _register_kwargs(**overrides: Any) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {
+        "read_only": False,
+        "kind": ToolKind.MUTATION,
+        "name": "synthetic_risk",
+        "title": "Synthetic risk tool",
+        "description": (
+            "A synthetic mutation used to prove the registration-time risk enforcement."
+        ),
+        "annotations": DESTRUCTIVE_ANNOTATIONS,
+    }
+    kwargs.update(overrides)
+    return kwargs
+
+
+def test_an_unclassified_mutation_is_rejected() -> None:
+    server = MCPServer[AppContext]("risk-policy")
+
+    with pytest.raises(ValueError, match="must declare risk=Risk.NORMAL or risk=Risk.HIGH"):
+        register_tool(server, **_register_kwargs())
+
+
+def test_a_high_risk_mutation_without_a_gate_is_rejected() -> None:
+    server = MCPServer[AppContext]("risk-policy")
+
+    with pytest.raises(ValueError, match="high_risk_confirmation gate"):
+
+        @register_tool(server, **_register_kwargs(risk=Risk.HIGH))
+        async def ungated(request: EchoInput, ctx: Context[AppContext]) -> EchoOutput:
+            return EchoOutput()
+
+
+def test_a_high_risk_mutation_with_a_markerless_gate_is_rejected() -> None:
+    server = MCPServer[AppContext]("risk-policy")
+
+    with pytest.raises(ValueError, match="high_risk_confirmation gate"):
+
+        @register_tool(server, **_register_kwargs(risk=Risk.HIGH))
+        async def markerless(
+            request: EchoInput,
+            confirmation: Annotated[
+                ElicitationResult[DestructiveConfirmation],
+                Resolve(_markerless_resolver),
+            ],
+            ctx: Context[AppContext],
+        ) -> EchoOutput:
+            return EchoOutput()
+
+
+def test_a_normal_risk_mutation_with_a_gate_is_rejected() -> None:
+    server = MCPServer[AppContext]("risk-policy")
+
+    with pytest.raises(ValueError, match="declares a confirmation gate"):
+
+        @register_tool(server, **_register_kwargs(risk=Risk.NORMAL))
+        async def gated(
+            request: EchoInput,
+            confirmation: Annotated[
+                ElicitationResult[DestructiveConfirmation], Resolve(_GATED_RESOLVER)
+            ],
+            ctx: Context[AppContext],
+        ) -> EchoOutput:
+            return EchoOutput()
+
+
+def test_a_read_tool_cannot_declare_a_risk_level() -> None:
+    server = MCPServer[AppContext]("risk-policy")
+
+    with pytest.raises(ValueError, match="must not declare a risk level"):
+        register_tool(
+            server,
+            **_register_kwargs(kind=ToolKind.READ, annotations=None, risk=Risk.NORMAL),
+        )
+
+
+# -- The resolver: conditional and fail-closed -----------------------------------------
+
+
+class _Request(BaseModel):
+    """The request the synthetic resolver reads."""
+
+    name: str = "rule-a"
+    enabled: bool = False
+
+
+class _StubContext:
+    """The one attribute the resolver reads, and nothing else."""
+
+    def __init__(self, capabilities: Any = None) -> None:
+        self.client_capabilities = capabilities
+
+
+def _capabilities() -> Any:
+    return types.ClientCapabilities(
+        elicitation=types.ElicitationCapability(form=types.FormElicitationCapability())
+    )
+
+
+def _conditional() -> Any:
+    return high_risk_confirmation(
+        "create the firewall rule",
+        lambda request: f"{request.name!r}",
+        "The rule is created enabled and can match traffic immediately.",
+        when=lambda request: request.enabled,
+    )
+
+
+async def test_a_conditional_gate_does_not_ask_when_the_effect_is_not_immediate() -> None:
+    """A rule created disabled must not produce a prompt, even on a capable client."""
+    outcome = await _conditional()(_Request(enabled=False), _StubContext(_capabilities()))
+
+    assert isinstance(outcome, DestructiveConfirmation)
+    assert outcome.confirm is True
+
+
+async def test_a_conditional_gate_asks_when_the_arguments_activate_the_change() -> None:
+    marker = await _conditional()(_Request(enabled=True), _StubContext(_capabilities()))
+
+    assert isinstance(marker, Elicit)
+    assert "create the firewall rule" in marker.message
+    assert "'rule-a'" in marker.message
+    assert "immediately" in marker.message
+    assert set(marker.schema.model_fields) == {"confirm"}
+
+
+async def test_a_conditional_gate_fails_closed_when_it_must_ask_but_cannot() -> None:
+    with pytest.raises(ToolError) as caught:
+        await _conditional()(_Request(enabled=True), _StubContext(None))
+
+    assert "requires confirmation" in str(caught.value)
+    assert "nothing was changed" in str(caught.value)
+
+
+async def test_the_default_impact_is_the_delete_sentence() -> None:
+    marker = await high_risk_confirmation(
+        "delete the firewall rule", lambda request: f"{request.name!r}"
+    )(_Request(), _StubContext(_capabilities()))
+
+    assert isinstance(marker, Elicit)
+    assert "irreversible" in marker.message
+
+
+async def test_the_set_enabled_question_names_the_direction() -> None:
+    """The impact depends on the arguments: enabling starts matching, disabling stops."""
+    request = SetFirewallRuleEnabledInput(ip_family="ipv4", id_or_name="rule-a", enabled=True)
+    marker = await _CONFIRM_FIREWALL_RULE_SET_ENABLED(request, _StubContext(_capabilities()))
+
+    assert isinstance(marker, Elicit)
+    assert "starts matching traffic" in marker.message
+
+    request = SetFirewallRuleEnabledInput(ip_family="ipv4", id_or_name="rule-a", enabled=False)
+    marker = await _CONFIRM_FIREWALL_RULE_SET_ENABLED(request, _StubContext(_capabilities()))
+
+    assert isinstance(marker, Elicit)
+    assert "stops matching traffic" in marker.message
+
+
+# -- End to end: a high-risk tool that is not a delete ---------------------------------
+
+
+def _elicitation_callback(
+    action: str, confirm: bool | None = None, seen: list[str] | None = None
+) -> Any:
+    async def callback(context: Any, params: types.ElicitRequestParams) -> types.ElicitResult:
+        if seen is not None:
+            seen.append(params.message)
+        if action == "accept":
+            return types.ElicitResult(action="accept", content={"confirm": confirm})
+        return types.ElicitResult(action=action)
+
+    return callback
+
+
+async def test_a_declined_live_session_disconnect_sends_no_request(router: Any) -> None:
+    async with Client(
+        make_server(), mode="legacy", elicitation_callback=_elicitation_callback("decline")
+    ) as client:
+        result = await client.call_tool(
+            "live_user_disconnect", {"live_user_id": 42, "message": "admin requested"}
+        )
+
+    assert result.is_error is True
+    assert "declined" in result.content[0].text
+    assert router.calls == []
+
+
+async def test_an_accepted_live_session_disconnect_performs_one_request(router: Any) -> None:
+    route = router.post(f"{BASE}/authentication/live-users/disconnect").mock(
+        return_value=httpx.Response(200, json={"disconnected": True})
+    )
+    seen: list[str] = []
+
+    async with Client(
+        make_server(),
+        mode="legacy",
+        elicitation_callback=_elicitation_callback("accept", confirm=True, seen=seen),
+    ) as client:
+        result = await client.call_tool(
+            "live_user_disconnect", {"live_user_id": 42, "message": "admin requested"}
+        )
+
+    assert result.is_error is False, result.content[0].text
+    assert route.call_count == 1
+    assert "disconnect the live user session" in seen[0]
+    assert "42" in seen[0]
+
+
+# -- End to end: the conditional mechanism over the real protocol ---------------------
+
+
+class ConditionalRequest(BaseModel):
+    """The synthetic conditional tool's request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    active: bool = False
+
+
+class ConditionalOutput(BaseModel):
+    """The synthetic conditional tool's output."""
+
+    ok: bool = True
+
+
+_CONDITIONAL_CALLS: list[str] = []
+
+
+_CONDITIONAL_GATE = high_risk_confirmation(
+    "activate the synthetic object",
+    lambda request: f"{request.name!r}",
+    "The object starts matching immediately.",
+    when=lambda request: request.active,
+)
+
+
+def _make_conditional_server() -> Any:
+    server = MCPServer[AppContext]("risk-conditional")
+
+    @register_tool(
+        server,
+        read_only=False,
+        kind=ToolKind.MUTATION,
+        name="synthetic_conditional",
+        title="Synthetic conditional mutation",
+        description=(
+            "A synthetic mutation whose confirmation is decided by its arguments; it "
+            "never contacts the appliance."
+        ),
+        annotations=ADDITIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
+    )
+    async def synthetic_conditional(
+        request: ConditionalRequest,
+        confirmation: Annotated[
+            ElicitationResult[DestructiveConfirmation], Resolve(_CONDITIONAL_GATE)
+        ],
+        ctx: Context[AppContext],
+    ) -> ConditionalOutput:
+        require_confirmation(confirmation, action="activate the synthetic object")
+        _CONDITIONAL_CALLS.append(request.name)
+        return ConditionalOutput()
+
+    return server
+
+
+@pytest.fixture(autouse=True)
+def _reset_conditional_calls() -> None:
+    _CONDITIONAL_CALLS.clear()
+
+
+async def test_an_inactive_conditional_call_runs_without_asking() -> None:
+    asked: list[str] = []
+    callback = _elicitation_callback("accept", confirm=True, seen=asked)
+
+    async with Client(
+        _make_conditional_server(), mode="legacy", elicitation_callback=callback
+    ) as client:
+        result = await client.call_tool(
+            "synthetic_conditional", {"name": "object-a", "active": False}
+        )
+
+    assert result.is_error is False, result.content[0].text
+    assert asked == []
+    assert _CONDITIONAL_CALLS == ["object-a"]
+
+
+async def test_an_active_conditional_call_is_asked_and_a_decline_stops_it() -> None:
+    asked: list[str] = []
+
+    async with Client(
+        _make_conditional_server(),
+        mode="legacy",
+        elicitation_callback=_elicitation_callback("decline", seen=asked),
+    ) as client:
+        result = await client.call_tool(
+            "synthetic_conditional", {"name": "object-a", "active": True}
+        )
+
+    assert result.is_error is True
+    assert "declined" in result.content[0].text
+    assert len(asked) == 1
+    assert "activate the synthetic object" in asked[0]
+    assert _CONDITIONAL_CALLS == []
