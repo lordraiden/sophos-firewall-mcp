@@ -66,7 +66,13 @@ DOCS_PATH = ROOT / "docs" / "SDK-COMPATIBILITY.md"
 #: argument handling or the published server identity, so each is named in a diagnostic
 #: rather than a bare assert. The AST sweep below fails if any of them is touched outside
 #: ``tools/sdk_compat.py``.
-PRIVATE_SDK_ATTRIBUTES = ("_tool_manager", "fn_metadata", "parameters", "_lowlevel_server")
+PRIVATE_SDK_ATTRIBUTES = (
+    "_tool_manager",
+    "fn_metadata",
+    "parameters",
+    "output_schema",
+    "_lowlevel_server",
+)
 
 #: The functions that make up the seam in ``tools/sdk_compat.py``. They must all still
 #: exist: a rename would otherwise silently disable the compatibility contract.

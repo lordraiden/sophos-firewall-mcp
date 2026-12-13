@@ -89,6 +89,14 @@ _CONFIRM_NETWORK_INTERFACE_UPDATE = high_risk_confirmation(
     "The change can disrupt connectivity or management access through the interface.",
 )
 
+#: A created interface joins its zone immediately and can become reachable once it has an
+#: address, so the create asks even though the API has no enable/disable operation.
+_CONFIRM_NETWORK_INTERFACE_CREATE = high_risk_confirmation(
+    "create the VLAN interface",
+    lambda request: f"{request.name!r} on {request.parent_interface!r}",
+    "The interface joins its zone immediately; with an address it can become reachable.",
+)
+
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
 # -- API paths (module constants: no tool argument ever reaches a path) -----------------
@@ -386,15 +394,22 @@ def register_network_tools(server: MCPServer[AppContext], *, read_only: bool) ->
             "Create one VLAN interface. The parent interface is read first: it must exist and "
             "must be a physical, vlan, bridge or lag interface, and the request always creates "
             "type 'vlan'. Physical, bridge, LAG and XFRM interfaces cannot be created or "
-            "changed by this server. A created interface is not enabled by this tool; the API "
-            "exposes no enable/disable operation for interfaces."
+            "changed by this server. The interface joins its zone immediately and, when an "
+            "address is supplied, can become reachable; the call therefore asks the client to "
+            "confirm before creating it."
         ),
         annotations=ADDITIVE_ANNOTATIONS,
-        risk=Risk.NORMAL,
+        risk=Risk.HIGH,
     )
     async def network_interface_create_vlan(
-        request: models.NetworkInterfaceCreateVlanInput, ctx: Context[AppContext]
+        request: models.NetworkInterfaceCreateVlanInput,
+        confirmation: Annotated[
+            ElicitationResult[DestructiveConfirmation],
+            Resolve(_CONFIRM_NETWORK_INTERFACE_CREATE),
+        ],
+        ctx: Context[AppContext],
     ) -> models.NetworkInterface:
+        require_confirmation(confirmation, action="create the VLAN interface")
         payload = await NetworkAdapter.from_context(ctx).create_vlan(request)
         return _project(payload, models.NetworkInterface, INTERFACES_PATH)
 

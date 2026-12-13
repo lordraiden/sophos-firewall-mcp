@@ -677,7 +677,7 @@ def test_the_domain_dependency_model_is_empty() -> None:
     """No domain needs another domain's *registered tools*.
 
     The audit composites are the only cross-domain tools and they call the other domains'
-    adapter classes directly (``tools/audit.py`` imports and instantiates them from the
+    adapter classes directly (``tools/audit/`` imports and instantiates them from the
     request context), so ``audit`` is a valid selection on its own. The dependency map is
     kept so a future domain that does need another domain's registration is declared and
     enforced instead of failing on its first call.

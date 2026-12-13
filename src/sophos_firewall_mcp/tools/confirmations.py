@@ -11,10 +11,13 @@ A high-risk change is one that can directly alter active firewall/NAT policy, di
 connectivity or management access, change access in a security-relevant way, or terminate
 a live session: the four original deletes, every JSON Merge Patch update of a rule, object,
 group, service or account that an active policy may reference, the two moves, the
-enable/disable flip and the live-session disconnect. A create that leaves the object
-disabled or grants no access is ``normal``. Three creates are argument-conditional: they
-ask only when the arguments make the change immediately effective (``enabled=true`` on a
-firewall-rule create or clone, access settings on a network-user create).
+enable/disable flip, the live-session disconnect, and the two creates that can change
+policy or reachability in the same call (a NAT rule created enabled by default, a VLAN
+interface created in its zone). Three creates are argument-conditional: they ask only when
+the arguments make the change immediately effective (``enabled=true`` on a firewall-rule
+create or clone, access settings on a network-user create). The remaining creates add an
+object no rule references yet, and the deletes remove only objects the appliance does not
+report as referenced, so those are ``normal``.
 
 The question is delivered on both protocol eras without emulating a server-initiated
 request the negotiated protocol no longer supports:
@@ -210,7 +213,7 @@ def high_risk_confirmation(
 
 
 #: The historical name of :func:`high_risk_confirmation`, kept because the four original
-#: delete handlers and their tests import it. New call sites use the accurate name.
+#: delete tests import it. New call sites use the accurate name.
 destructive_confirmation = high_risk_confirmation
 
 

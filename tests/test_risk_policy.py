@@ -1,4 +1,4 @@
-"""The two-level mutation risk policy (issue #16).
+"""The two-level mutation risk policy (issue #89).
 
 Every mutation declares exactly one level at registration. ``normal`` mutations run
 without an interactive confirmation; ``high`` mutations must also declare a
@@ -14,6 +14,8 @@ reviewed change to this file, not a silent consequence of an HTTP verb.
 
 from __future__ import annotations
 
+import inspect
+from types import SimpleNamespace
 from typing import Annotated, Any
 
 import httpx
@@ -39,15 +41,22 @@ from sophos_firewall_mcp.tools import (
     high_risk_confirmation,
     register_tool,
     registered_tool_risks,
+    _registered_tool,
     require_confirmation,
 )
-from sophos_firewall_mcp.tools.firewall_rules import _CONFIRM_FIREWALL_RULE_SET_ENABLED
+from sophos_firewall_mcp.tools.firewall_rules import (
+    _CONFIRM_FIREWALL_RULE_CLONE,
+    _CONFIRM_FIREWALL_RULE_CREATE,
+    _CONFIRM_FIREWALL_RULE_SET_ENABLED,
+)
+from sophos_firewall_mcp.tools.nat_rules import _CONFIRM_NAT_RULE_CREATE
+from sophos_firewall_mcp.tools.users_auth import _CONFIRM_NETWORK_USER_CREATE
 
 HOST = "192.0.2.10"
 KEY = "sfos_test_key_0123456789abcdef"
 BASE = f"https://{HOST}:4444/api/firewall-config/v1"
 
-#: The complete classification, pinned by name. 38 mutations: 23 high, 15 normal.
+#: The complete classification, pinned by name. 38 mutations: 24 high, 14 normal.
 EXPECTED_RISK: dict[str, Risk] = {
     # Firewall rule base: every change that can affect matching asks first. A create or
     # clone is asked only when it is enabled in the same call.
@@ -62,9 +71,9 @@ EXPECTED_RISK: dict[str, Risk] = {
     "nat_rule_update": Risk.HIGH,
     "nat_rule_delete": Risk.HIGH,
     "nat_rule_move": Risk.HIGH,
-    # Interfaces can carry management or transit traffic; creating a disabled interface
-    # cannot.
-    "network_interface_create_vlan": Risk.NORMAL,
+    # Interfaces can carry management or transit traffic: a created VLAN joins its zone
+    # immediately and can become reachable once it has an address.
+    "network_interface_create_vlan": Risk.HIGH,
     "network_interface_update_vlan": Risk.HIGH,
     "network_interface_delete_vlan": Risk.HIGH,
     # Accounts: a create without policies or VPN access cannot reach anything yet.
@@ -130,7 +139,8 @@ def test_the_complete_map_is_pinned() -> None:
 
     assert declared == EXPECTED_RISK
     assert len(declared) == 38
-    assert len(HIGH_RISK_TOOLS) == 23
+    assert len(HIGH_RISK_TOOLS) == 24
+    assert len(set(EXPECTED_RISK) - HIGH_RISK_TOOLS) == 14
 
 
 async def test_every_registered_mutation_is_classified() -> None:
@@ -150,6 +160,17 @@ def test_a_read_only_deployment_still_validates_every_gate() -> None:
     server = make_server(read_only=True)
 
     assert registered_tool_risks(server) == {}
+
+
+def test_a_read_only_deployment_rejects_a_gateless_high_risk_mutation() -> None:
+    """The read-only skip path must not bypass the level/gate check."""
+    server = MCPServer[AppContext]("risk-policy-read-only")
+
+    with pytest.raises(ValueError, match="high_risk_confirmation gate"):
+
+        @register_tool(server, **_register_kwargs(read_only=True, risk=Risk.HIGH))
+        async def ungated_read_only(request: EchoInput, ctx: Context[AppContext]) -> EchoOutput:
+            return EchoOutput()
 
 
 # -- Registration-time enforcement -----------------------------------------------------
@@ -334,6 +355,81 @@ async def test_the_set_enabled_question_names_the_direction() -> None:
     assert "stops matching traffic" in marker.message
 
 
+async def test_the_real_firewall_rule_create_gate_is_conditional() -> None:
+    """The production resolver, not a copy of it: inert arguments must not ask."""
+    off = SimpleNamespace(name="rule-a", ip_family="ipv4", enabled=False)
+    outcome = await _CONFIRM_FIREWALL_RULE_CREATE(off, _capable_context())
+
+    assert isinstance(outcome, DestructiveConfirmation)
+
+    on = SimpleNamespace(name="rule-a", ip_family="ipv4", enabled=True)
+    marker = await _CONFIRM_FIREWALL_RULE_CREATE(on, _capable_context())
+
+    assert isinstance(marker, Elicit)
+    assert "create the firewall rule" in marker.message
+    assert "'rule-a'" in marker.message
+
+
+async def test_the_real_firewall_rule_clone_gate_is_conditional() -> None:
+    off = SimpleNamespace(source="base", name="copy", ip_family="ipv4", enabled=False)
+    outcome = await _CONFIRM_FIREWALL_RULE_CLONE(off, _capable_context())
+
+    assert isinstance(outcome, DestructiveConfirmation)
+
+    on = SimpleNamespace(source="base", name="copy", ip_family="ipv4", enabled=True)
+    marker = await _CONFIRM_FIREWALL_RULE_CLONE(on, _capable_context())
+
+    assert isinstance(marker, Elicit)
+    assert "'base'" in marker.message and "'copy'" in marker.message
+
+
+async def test_the_real_network_user_create_gate_is_conditional() -> None:
+    inert = SimpleNamespace(name="jdoe", policies=None, vpn_access=None)
+    outcome = await _CONFIRM_NETWORK_USER_CREATE(inert, _capable_context())
+
+    assert isinstance(outcome, DestructiveConfirmation)
+
+    for request in (
+        SimpleNamespace(name="jdoe", policies=object(), vpn_access=None),
+        SimpleNamespace(name="jdoe", policies=None, vpn_access=object()),
+    ):
+        marker = await _CONFIRM_NETWORK_USER_CREATE(request, _capable_context())
+        assert isinstance(marker, Elicit)
+        assert "create the network user" in marker.message
+
+
+async def test_the_real_nat_create_question_matches_the_enabled_flag() -> None:
+    """The static high NAT create must not claim it is enabled when the caller disables it."""
+    off = SimpleNamespace(name="masq-lan", ip_family="ipv4", enabled=False)
+    marker = await _CONFIRM_NAT_RULE_CREATE(off, _capable_context())
+
+    assert isinstance(marker, Elicit)
+    assert "disabled" in marker.message
+    assert "does not change NAT" in marker.message
+
+    on = SimpleNamespace(name="masq-lan", ip_family="ipv4", enabled=True)
+    marker = await _CONFIRM_NAT_RULE_CREATE(on, _capable_context())
+
+    assert isinstance(marker, Elicit)
+    assert "created enabled" in marker.message
+
+
+def _capable_context() -> _StubContext:
+    return _StubContext(_capabilities())
+
+
+def test_every_high_risk_handler_confirms_before_any_adapter_call() -> None:
+    """A gate that the handler never checks would perform the change on a decline."""
+    server = make_server()
+
+    for name in sorted(HIGH_RISK_TOOLS):
+        tool = _registered_tool(server, name)
+        assert tool is not None, name
+        source = inspect.getsource(tool.fn)
+        assert "require_confirmation(" in source, name
+        assert source.index("require_confirmation(") < source.index(".from_context("), name
+
+
 # -- End to end: a high-risk tool that is not a delete ---------------------------------
 
 
@@ -382,6 +478,23 @@ async def test_an_accepted_live_session_disconnect_performs_one_request(router: 
     assert route.call_count == 1
     assert "disconnect the live user session" in seen[0]
     assert "42" in seen[0]
+
+
+async def test_a_modern_declined_firewall_rule_update_sends_no_request(router: Any) -> None:
+    """The real MRTR path, not just the legacy standalone elicitation."""
+    async with Client(
+        make_server(),
+        mode="2026-07-28",
+        elicitation_callback=_elicitation_callback("decline"),
+    ) as client:
+        result = await client.call_tool(
+            "firewall_rule_update",
+            {"ip_family": "ipv4", "id_or_name": "rule-a", "description": "changed"},
+        )
+
+    assert result.is_error is True
+    assert "declined" in result.content[0].text
+    assert router.calls == []
 
 
 # -- End to end: the conditional mechanism over the real protocol ---------------------
@@ -448,12 +561,13 @@ def _reset_conditional_calls() -> None:
     _CONDITIONAL_CALLS.clear()
 
 
-async def test_an_inactive_conditional_call_runs_without_asking() -> None:
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_an_inactive_conditional_call_runs_without_asking(mode: str) -> None:
     asked: list[str] = []
     callback = _elicitation_callback("accept", confirm=True, seen=asked)
 
     async with Client(
-        _make_conditional_server(), mode="legacy", elicitation_callback=callback
+        _make_conditional_server(), mode=mode, elicitation_callback=callback
     ) as client:
         result = await client.call_tool(
             "synthetic_conditional", {"name": "object-a", "active": False}
@@ -464,12 +578,13 @@ async def test_an_inactive_conditional_call_runs_without_asking() -> None:
     assert _CONDITIONAL_CALLS == ["object-a"]
 
 
-async def test_an_active_conditional_call_is_asked_and_a_decline_stops_it() -> None:
+@pytest.mark.parametrize("mode", ["legacy", "2026-07-28"])
+async def test_an_active_conditional_call_is_asked_and_a_decline_stops_it(mode: str) -> None:
     asked: list[str] = []
 
     async with Client(
         _make_conditional_server(),
-        mode="legacy",
+        mode=mode,
         elicitation_callback=_elicitation_callback("decline", seen=asked),
     ) as client:
         result = await client.call_tool(

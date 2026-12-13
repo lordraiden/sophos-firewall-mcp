@@ -1282,7 +1282,7 @@ async def test_the_registration_order_does_not_depend_on_the_operator_order() ->
 async def test_audit_registers_without_any_other_domain() -> None:
     """The audit composites call adapter classes, not registered tools.
 
-    ``tools/audit.py`` imports ``FirewallRuleAdapter``, ``NatAdapter``, ``ObjectsAdapter``,
+    ``tools/audit/`` imports ``FirewallRuleAdapter``, ``NatAdapter``, ``ObjectsAdapter``,
     ``ServicesAdapter`` and ``NetworkAdapter`` and instantiates them from the request
     context, so ``audit`` alone publishes all three composites with complete schemas. This
     is why the domain dependency model is empty.

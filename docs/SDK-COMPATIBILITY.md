@@ -19,6 +19,7 @@ publicly, so the package reaches into four attributes that are not public API:
 | `MCPServer._tool_manager` | the only route to the registered `Tool` objects | `sdk_compat._tool_manager()` |
 | `Tool.fn_metadata` (`.arg_model`, `.output_schema`) | the model a call is validated against, and the published output schema | `Tool.run` → `FuncMetadata.validate_arguments`; `MCPServer.list_tools` |
 | `Tool.parameters` | the published `inputSchema` | `MCPServer.list_tools` |
+| `Tool.output_schema` | the `cached_property` that must be invalidated after the schema trim | `sdk_compat.trim_registered_output_schemas()` |
 | `MCPServer._lowlevel_server` | `serverInfo.instructions` after registration (the description is passed to the constructor) | `sdk_compat.set_instructions()` |
 
 A different SDK release may rename, move or remove any of them. The failure would not be a
@@ -50,7 +51,7 @@ attribute itself:
 |---|---|---|
 | `tools/sdk_compat.py` | the SDK compatibility boundary | all of it |
 | `tools/registration.py` | `ToolKind`, `DomainAdapter`, `register_tool`, annotation policy, `OPEN_WORLD_TOOLS`, `IP_FAMILY_DESCRIPTION` | none — calls `flatten_arguments()` |
-| `tools/confirmations.py` | the destructive-confirmation gate | none |
+| `tools/confirmations.py` | the two-level mutation risk gate | none |
 | `tools/errors.py` | sanitized tool errors and argument-validation messages | none |
 | `tools/__init__.py` | public facade: re-exports the names domain modules import | none |
 | `server.py` | server factory; calls `sdk_compat.set_instructions()` | none |
@@ -85,11 +86,12 @@ The seam is deliberately one module, so adopting a public API is a local change:
    file. Registration, the domain modules and `server.py` call the accessor, not the SDK.
 2. If an accessor no longer needs a private attribute, remove that attribute from
    `PRIVATE_SDK_ATTRIBUTES` in `tests/test_sdk_compat.py` and from the inventory table
-   above. The test fails if the code and the docs disagree.
+   above. The AST sweep fails if the removed attribute is still accessed anywhere outside
+   the seam, and the inventory test fails if a listed attribute is missing from this page.
 3. Run `tests/test_sdk_compat.py` against the new release: it keeps the pin, the installed
    distribution, the startup guard and the CI matrix in agreement, and it proves flat
-   arguments, closed schemas, sanitized errors, unions and output-schema trimming still
-   work end to end.
+   arguments, closed schemas, sanitized errors and unions still work end to end. The
+   output-schema trim is covered separately by `tests/test_catalog_size.py`.
 4. Update `SUPPORTED_MCP_SDK_VERSION` in `sdk_compat.py`, the pin in `pyproject.toml` and
    the `mcp-version` matrix, then run `uv lock`.
 5. If the tests pass, add the release to the matrix; if they fail, keep the pin and fix the

@@ -85,8 +85,9 @@ _CONFIRM_NETWORK_USER_DELETE = high_risk_confirmation(
     "delete the network user", _network_user_delete_target
 )
 
-#: An account created without access settings cannot reach anything yet; the create asks
-#: only when policies or VPN access make the new account reachable in the same call.
+#: The create itself grants no VPN or policy access when neither is set, so it asks only
+#: when policies or VPN access make the new account reachable in the same call. A group
+#: that existing rules authenticate is outside this request-level predicate.
 _CONFIRM_NETWORK_USER_CREATE = high_risk_confirmation(
     "create the network user",
     lambda request: f"{request.name!r}",

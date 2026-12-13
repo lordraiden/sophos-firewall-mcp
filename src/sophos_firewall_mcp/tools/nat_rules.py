@@ -94,12 +94,16 @@ def _nat_rule_target(request: Any, name: str) -> str:
 #: The resolver that asks the client to confirm ``nat_rule_delete``.
 _CONFIRM_NAT_RULE_DELETE = high_risk_confirmation("delete the NAT rule", _nat_rule_delete_target)
 
-#: ``enabled`` defaults to true and the create always sends it, so a created NAT rule can
-#: change translation immediately.
+#: ``enabled`` defaults to true, so the create asks even when the caller disables it; the
+#: sentence tells the client which case it is confirming.
 _CONFIRM_NAT_RULE_CREATE = high_risk_confirmation(
     "create the NAT rule",
     lambda request: _nat_rule_target(request, request.name),
-    "The rule is created enabled and can change NAT immediately.",
+    lambda request: (
+        "The rule is created enabled and can change NAT immediately."
+        if request.enabled
+        else "The rule is created disabled and does not change NAT until it is enabled."
+    ),
 )
 
 _CONFIRM_NAT_RULE_UPDATE = high_risk_confirmation(
