@@ -1,23 +1,29 @@
 """Compatibility contract for the pinned MCP SDK private seam (issue #59).
 
-``sophos_firewall_mcp.tools`` closes every tool's argument model and publishes flat
-arguments through three attributes of the MCP SDK that are not public API:
+``sophos_firewall_mcp.tools.sdk_compat`` closes every tool's argument model, publishes
+flat arguments and sets ``serverInfo.instructions`` through attributes of the MCP SDK that
+are not public API:
 
 * ``MCPServer._tool_manager`` -- the only route to the registered ``Tool`` objects;
-* ``Tool.fn_metadata.arg_model`` -- the model ``Tool.run`` validates a call against;
-* ``Tool.parameters`` -- the schema ``MCPServer.list_tools`` publishes.
+* ``Tool.fn_metadata`` -- the metadata ``Tool.run`` and ``MCPServer.list_tools`` read,
+  including ``arg_model`` and the published ``output_schema``;
+* ``Tool.parameters`` -- the schema ``MCPServer.list_tools`` publishes;
+* ``MCPServer._lowlevel_server`` -- the server whose ``instructions`` are published after
+  registration.
 
 mcp 2.3.0 exposes no public equivalent: ``MCPServer.add_tool`` returns ``None``,
 ``MCPServer.list_tools`` returns wire ``MCPTool`` objects, ``MCPServer`` has no
-``get_tool``, and ``Tool.from_function`` accepts no argument-model override. The seam is
-therefore necessary, and it is confined to one accessor in the tools module.
+``get_tool``, ``Tool.from_function`` accepts no argument-model override and
+``MCPServer.instructions`` is read-only. The seam is therefore necessary, and it is
+confined to ``tools/sdk_compat.py``: this module parses every module in the package and
+fails if a private attribute is touched anywhere else.
 
 This module is the executable statement of which SDK release that seam was verified
 against. It fails with a diagnostic naming the attribute that moved when the SDK changes,
 and it proves the behaviour the seam exists for -- flat arguments, closed input schemas,
-sanitized validation and a real tool invocation -- still works. The declared dependency is
-an exact pin (``mcp==2.3.0``) for the same reason: a range would let a package installation
-select a release this module never ran against.
+sanitized validation, a real tool invocation and the published instructions -- still
+works. The declared dependency is an exact pin (``mcp==2.3.0``) for the same reason: a
+range would let a package installation select a release this module never ran against.
 """
 
 from __future__ import annotations
@@ -49,25 +55,21 @@ from sophos_firewall_mcp.tools import (
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+SRC_ROOT = ROOT / "src" / "sophos_firewall_mcp"
 PYPROJECT_PATH = ROOT / "pyproject.toml"
-TOOLS_MODULE_PATH = ROOT / "src" / "sophos_firewall_mcp" / "tools" / "__init__.py"
-SERVER_MODULE_PATH = ROOT / "src" / "sophos_firewall_mcp" / "server.py"
-ENV_GUARD_PATH = ROOT / "src" / "sophos_firewall_mcp" / "_env_guard.py"
+SDK_COMPAT_PATH = SRC_ROOT / "tools" / "sdk_compat.py"
+SERVER_MODULE_PATH = SRC_ROOT / "server.py"
+ENV_GUARD_PATH = SRC_ROOT / "_env_guard.py"
 DOCS_PATH = ROOT / "docs" / "SDK-COMPATIBILITY.md"
 
 #: Every private SDK attribute the package depends on. A move in any of them breaks
 #: argument handling or the published server identity, so each is named in a diagnostic
-#: rather than a bare assert.
+#: rather than a bare assert. The AST sweep below fails if any of them is touched outside
+#: ``tools/sdk_compat.py``.
 PRIVATE_SDK_ATTRIBUTES = ("_tool_manager", "fn_metadata", "parameters", "_lowlevel_server")
 
-#: The private attributes the tool-registration seam in ``tools/__init__.py`` may touch.
-TOOLS_SEAM_ATTRIBUTES = ("_tool_manager", "fn_metadata", "parameters")
-
-#: The private attribute the server factory in ``server.py`` may touch.
-SERVER_SEAM_ATTRIBUTES = ("_lowlevel_server",)
-
-#: The functions allowed to touch the tool-registry surface: the accessor, its callers and
-#: the one function that mutates the registered tool.
+#: The functions that make up the seam in ``tools/sdk_compat.py``. They must all still
+#: exist: a rename would otherwise silently disable the compatibility contract.
 SEAM_FUNCTIONS = frozenset(
     {
         "_tool_manager",
@@ -76,12 +78,10 @@ SEAM_FUNCTIONS = frozenset(
         "registered_tool_names",
         "registered_read_only_tool_names",
         "trim_registered_output_schemas",
-        "_flatten_arguments",
+        "flatten_arguments",
+        "set_instructions",
     }
 )
-
-#: The one function allowed to touch the server-identity surface.
-SERVER_SEAM_FUNCTIONS = frozenset({"create_server"})
 
 FLAT_TOOL = "sophos_sdk_compat_echo"
 UNION_TOOL = "sophos_sdk_compat_union"
@@ -244,9 +244,10 @@ def test_the_installed_mcp_sdk_is_the_verified_release() -> None:
 
     assert installed == SUPPORTED_MCP_SDK_VERSION, (
         f"the installed MCP SDK is {installed}, but the private seam in "
-        f"sophos_firewall_mcp.tools was verified against {SUPPORTED_MCP_SDK_VERSION}. "
-        f"Install mcp=={SUPPORTED_MCP_SDK_VERSION} (uv sync --locked), or re-verify the "
-        f"seam and update SUPPORTED_MCP_SDK_VERSION, pyproject.toml and the CI matrix."
+        f"sophos_firewall_mcp.tools.sdk_compat was verified against "
+        f"{SUPPORTED_MCP_SDK_VERSION}. Install mcp=={SUPPORTED_MCP_SDK_VERSION} "
+        f"(uv sync --locked), or re-verify the seam and update SUPPORTED_MCP_SDK_VERSION, "
+        f"pyproject.toml and the CI matrix."
     )
 
 
@@ -285,7 +286,7 @@ def test_the_private_seam_attributes_still_exist() -> None:
         f"MCPServer._tool_manager is missing in mcp {installed}: the private SDK seam "
         f"moved (verified against {SUPPORTED_MCP_SDK_VERSION}). Every tool's flat "
         f"arguments and closed argument model depend on it; update "
-        f"sophos_firewall_mcp.tools._tool_manager and re-verify."
+        f"sophos_firewall_mcp.tools.sdk_compat._tool_manager and re-verify."
     )
 
     tool = manager.get_tool(FLAT_TOOL)
@@ -314,69 +315,74 @@ def test_the_private_seam_attributes_still_exist() -> None:
     lowlevel = getattr(server, "_lowlevel_server", None)
     assert lowlevel is not None, (
         f"MCPServer._lowlevel_server is missing in mcp {installed}: the private SDK seam "
-        f"moved (verified against {SUPPORTED_MCP_SDK_VERSION}). server.py assigns its "
-        f"instructions after registration."
+        f"moved (verified against {SUPPORTED_MCP_SDK_VERSION}). sdk_compat.set_instructions "
+        f"assigns its instructions after registration."
     )
     assert hasattr(lowlevel, "instructions"), (
         f"MCPServer._lowlevel_server.instructions is missing in mcp {installed}: the "
         f"private SDK seam moved (verified against {SUPPORTED_MCP_SDK_VERSION}). "
-        f"create_server assigns it after every domain has registered."
+        f"set_instructions assigns it after every domain has registered."
     )
 
 
-def _private_attribute_offenders(
-    path: Path, attributes: tuple[str, ...], allowed_functions: frozenset[str]
-) -> list[str]:
-    """Return ``file:function:line`` for each private attribute outside its seam."""
+def _private_attribute_offenders(path: Path, attributes: tuple[str, ...]) -> list[str]:
+    """Return ``file:line`` for each real private-attribute access in ``path``.
+
+    Only an attribute access (``x.fn_metadata``) or a ``getattr(x, "<name>")`` call counts:
+    prose in a docstring or a diagnostic message may name the attribute without depending
+    on it.
+    """
     tree = ast.parse(path.read_text(encoding="utf-8"))
     offenders: list[str] = []
-    for node in tree.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if node.name in allowed_functions:
-                continue
-            scope = node.name
-        else:
-            scope = "<module>"
-        for child in ast.walk(node):
-            if isinstance(child, ast.Attribute) and child.attr in attributes:
-                offenders.append(f"{path.name}:{scope}:{child.lineno} .{child.attr}")
-            elif isinstance(child, ast.Constant) and child.value in attributes:
-                offenders.append(f"{path.name}:{scope}:{child.lineno} {child.value!r}")
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in attributes:
+            offenders.append(f"{path.relative_to(ROOT)}:{node.lineno} .{node.attr}")
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+            and isinstance(node.args[1].value, str)
+            and node.args[1].value in attributes
+        ):
+            offenders.append(
+                f"{path.relative_to(ROOT)}:{node.lineno} getattr(..., {node.args[1].value!r})"
+            )
     return offenders
 
 
-def test_the_private_sdk_surface_is_confined_to_the_seam() -> None:
-    """Each private attribute must stay inside its one seam, not spread across modules."""
-    tools_tree = ast.parse(TOOLS_MODULE_PATH.read_text(encoding="utf-8"))
+def test_the_private_sdk_surface_is_confined_to_sdk_compat() -> None:
+    """The private attributes may be touched in ``tools/sdk_compat.py`` and nowhere else."""
+    seam_tree = ast.parse(SDK_COMPAT_PATH.read_text(encoding="utf-8"))
     defined = {
         node.name
-        for node in ast.walk(tools_tree)
+        for node in ast.walk(seam_tree)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
     missing = SEAM_FUNCTIONS - defined
     assert not missing, (
         f"the seam functions {sorted(missing)} are missing from "
-        f"{TOOLS_MODULE_PATH.relative_to(ROOT)}; the private SDK seam was renamed or "
+        f"{SDK_COMPAT_PATH.relative_to(ROOT)}; the private SDK seam was renamed or "
         f"removed."
     )
 
-    tools_offenders = _private_attribute_offenders(
-        TOOLS_MODULE_PATH, TOOLS_SEAM_ATTRIBUTES, SEAM_FUNCTIONS
+    scanned = sorted(SRC_ROOT.rglob("*.py"))
+    assert SDK_COMPAT_PATH in scanned and SERVER_MODULE_PATH in scanned, (
+        "the AST sweep did not find the seam module and the server factory under "
+        f"{SRC_ROOT}; the scan does not cover the package."
     )
-    server_offenders = _private_attribute_offenders(
-        SERVER_MODULE_PATH, SERVER_SEAM_ATTRIBUTES, SERVER_SEAM_FUNCTIONS
-    )
+    offenders = [
+        offender
+        for path in scanned
+        if path != SDK_COMPAT_PATH
+        for offender in _private_attribute_offenders(path, PRIVATE_SDK_ATTRIBUTES)
+    ]
 
-    assert not tools_offenders, (
-        f"the private SDK surface {sorted(TOOLS_SEAM_ATTRIBUTES)} must stay inside the "
-        f"seam functions {sorted(SEAM_FUNCTIONS)}; found {tools_offenders}. A private "
-        f"attribute outside the seam turns one SDK move into a hunt instead of a one-line "
-        f"fix."
-    )
-    assert not server_offenders, (
-        f"the private SDK surface {sorted(SERVER_SEAM_ATTRIBUTES)} must stay inside "
-        f"{sorted(SERVER_SEAM_FUNCTIONS)}; found {server_offenders}. The server-identity "
-        f"seam is one assignment in the factory."
+    assert not offenders, (
+        f"the private SDK surface {sorted(PRIVATE_SDK_ATTRIBUTES)} must stay inside "
+        f"{SDK_COMPAT_PATH.relative_to(ROOT)}; found {offenders}. A private attribute "
+        f"outside the seam turns one SDK move into a hunt instead of a one-line fix."
     )
 
 

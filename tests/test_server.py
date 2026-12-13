@@ -1258,7 +1258,7 @@ async def test_flat_arguments_reach_the_handler_as_the_request_model():
 
 # -- Private SDK seam (L4) -------------------------------------------------------------
 #
-# ``tools/__init__.py`` closes each tool's argument model through the SDK's private
+# ``tools/sdk_compat.py`` closes each tool's argument model through the SDK's private
 # ``MCPServer._tool_manager``. mcp 2.3.0 has no public equivalent, so the seam is pinned
 # here: these tests fail loudly if the SDK moves it, and they assert the mutation landed
 # on the object the SDK actually validates with -- not merely that the seam is readable.
@@ -1285,7 +1285,9 @@ def test_argument_model_seam_mutates_the_object_the_sdk_validates_with():
 
 def test_the_private_sdk_seam_is_confined_to_one_accessor():
     """L4: one accessor, so a future SDK move is a one-line fix rather than a hunt."""
-    source = (SRC_DIR / "sophos_firewall_mcp" / "tools" / "__init__.py").read_text(encoding="utf-8")
+    source = (SRC_DIR / "sophos_firewall_mcp" / "tools" / "sdk_compat.py").read_text(
+        encoding="utf-8"
+    )
     # The accessor reaches the attribute through ``getattr``, so both the attribute form
     # and the string form count as a reference to the seam.
     references = [
@@ -1295,7 +1297,7 @@ def test_the_private_sdk_seam_is_confined_to_one_accessor():
         or (isinstance(node, ast.Constant) and node.value == "_tool_manager")
     ]
 
-    assert len(references) == 1, "the private SDK seam must stay inside _registered_tool"
+    assert len(references) == 1, "the private SDK seam must stay inside _tool_manager"
 
 
 def test_the_private_sdk_seam_fails_loudly_when_it_moves(monkeypatch):
