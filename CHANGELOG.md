@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.1] - 2026-12-13
+
+**Patch release: a host whose MCP client does not implement elicitation can run the high-risk
+mutations under an explicit per-deployment opt-in, without changing the fail-closed default.** The
+0.9.0 policy is unchanged: every mutation declares one of two risk levels, the 24 high-risk changes
+(21 static, 3 argument-conditional) ask a capable client and fail closed, and the 14 normal ones do
+not. No tool is renamed, added or removed, no argument changes and the wire body is unchanged; the
+surface stays at 112 tools and the catalog grows by 36 bytes (494,019 → 494,055) because the four
+delete descriptions now name the mode. The suite is 1534 passed, 100 skipped.
+
+### Added
+
+- **`SOPHOS_CONFIRMATION_MODE`** (`required` default, `auto`). In `required`, a client that declared
+  no form-mode `elicitation` capability, or a transport without a back channel, is refused on the 24
+  high-risk mutations before any REST request: the documented fail-closed behaviour. `auto` keeps
+  asking a capable client, while an incapable client proceeds without the question; the tool keeps its
+  high-risk classification and its gate. The setting is read from the lifespan settings inside the
+  resolver, and a resolver called without a context falls back to `required`.
+- **Tests for both directions**: the default refuses a no-elicitation client with zero HTTP requests;
+  `auto` performs exactly one request for that client; a capable client is still asked under `auto`.
+  Settings tests cover the default, the accepted value and the rejected value.
+
+### Changed
+
+- **The four gated delete descriptions now name the mode.** `CONFIRMATION_NOTE` says the call aborts
+  unless the deployment set `SOPHOS_CONFIRMATION_MODE=auto`, so the model-facing contract does not
+  claim a question that a deployment opted out of. Catalog: +36 bytes.
+- **README, `.env.example` and the settings list document the new variable** (the server now reads
+  thirteen environment variables).
+
+### Known limitations
+
+- **`auto` deliberately weakens the fail-closed guarantee for incapable clients.** It exists for hosts
+  whose MCP client implements no elicitation and whose human approval happens outside the MCP call
+  (for example an agent chat). Leave it at `required` when the client can answer or when no other
+  human approval exists.
+
 ## [0.9.0] - 2026-12-13
 
 **Minor release: every mutation now declares one of two risk levels, and the 24 changes that can
