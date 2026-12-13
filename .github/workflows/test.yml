@@ -26,7 +26,7 @@ jobs:
         python-version: ["3.11", "3.12", "3.13", "3.14"]
         # The MCP SDK releases the private tool-registry seam was verified against.
         # This list must match the exact pin in pyproject.toml (mcp==2.3.0) and
-        # SUPPORTED_MCP_SDK_VERSION in src/sophos_firewall_mcp/tools/__init__.py.
+        # SUPPORTED_MCP_SDK_VERSION in src/sophos_firewall_mcp/tools/sdk_compat.py.
         # Add a release here only after tests/test_sdk_compat.py passes on it; the
         # compatibility test fails the job if the installed release is not the verified
         # one, so an untested SDK cannot be tested by accident.

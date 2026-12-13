@@ -115,6 +115,7 @@ from sophos_firewall_mcp.tools import (  # noqa: E402
     registered_tool_names,
     trim_registered_output_schemas,
 )
+from sophos_firewall_mcp.tools.sdk_compat import set_instructions  # noqa: E402
 from sophos_firewall_mcp.tools.audit import register_audit_tools  # noqa: E402
 from sophos_firewall_mcp.tools.firewall_rules import register_firewall_tools  # noqa: E402
 from sophos_firewall_mcp.tools.hosts_objects import register_objects_tools  # noqa: E402
@@ -601,7 +602,7 @@ def create_server(
     # constructor above and published verbatim: it carries no tool count, so it cannot
     # contradict ``tools/list`` for the full surface, a read-only deployment or a filtered
     # one. Only the instructions depend on what registration produced.
-    server._lowlevel_server.instructions = instructions_for(surface, prompt_names)
+    set_instructions(server, instructions_for(surface, prompt_names))
     return server
 
 

@@ -18,7 +18,7 @@ Two distinctions the tools keep explicit:
 
 The adapter repeats three small read helpers from the network adapter instead of importing
 it, because the network module registers this module and a shared import would be circular;
-``tools/__init__.py`` (owned by the foundation) has no read-helper base to extend.
+``tools/registration.py`` (owned by the foundation) has no read-helper base to extend.
 """
 
 from __future__ import annotations
