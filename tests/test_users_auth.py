@@ -982,7 +982,11 @@ async def test_network_user_delete_sends_delete_without_a_body(router: Any):
     assert request.content == b""
     assert "content-type" not in request.headers
     assert result.is_error is False
-    assert result.structured_content == {"deleted": True, "idOrName": "user-ops"}
+    assert result.structured_content == {
+        "deleted": True,
+        "idOrName": "user-ops",
+        "confirmation": "accepted",
+    }
 
 
 # -- Contract tests: live sessions -----------------------------------------------------
@@ -1051,7 +1055,11 @@ async def test_live_user_disconnect_posts_the_documented_body(router: Any):
         "message": "Session closed by administrator",
     }
     assert result.is_error is False
-    assert result.structured_content == {"disconnected": True, "liveUserId": 41}
+    assert result.structured_content == {
+        "disconnected": True,
+        "liveUserId": 41,
+        "confirmation": "accepted",
+    }
 
 
 # -- Error mapping ---------------------------------------------------------------------

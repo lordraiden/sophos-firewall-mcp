@@ -608,6 +608,7 @@ async def test_delete_ipv4_sends_delete_without_a_body(router: Any):
     assert result.structured_content == {
         "deleted": True,
         "idOrName": "outbound-masq",
+        "confirmation": "accepted",
     }
 
 
@@ -650,6 +651,7 @@ async def test_move_ipv4_sends_name_position_and_reference(router: Any):
         "name": "outbound-masq",
         "position": "before",
         "referenceItem": {"name": "nat-rule-1"},
+        "confirmation": "accepted",
     }
 
 

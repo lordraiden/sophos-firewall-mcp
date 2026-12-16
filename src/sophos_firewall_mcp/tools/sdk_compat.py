@@ -41,6 +41,8 @@ Exact private surface this module depends on (mcp 2.3.0):
     read by ``MCPServer.list_tools``; reassigned by :func:`trim_registered_output_schemas`
 ``Tool.parameters``
     returned as ``input_schema`` by ``MCPServer.list_tools``
+``Tool.fn``
+    the callable ``Tool.run`` awaits; reassigned by :func:`instrument_mutation_handler`
 ``Tool.output_schema``
     cached_property over ``fn_metadata.output_schema``; its cache is dropped after a trim
 ``MCPServer._lowlevel_server``
@@ -89,6 +91,7 @@ from pydantic.fields import FieldInfo
 from sophos_firewall_mcp.context import AppContext
 
 from .errors import _sanitized_argument_error, _union_argument_message
+from .mutation_audit import audited_mutation
 
 #: The one MCP SDK release the private tool-registry seam below was verified against.
 #:
@@ -169,6 +172,39 @@ def registered_tool_names(server: MCPServer[AppContext]) -> tuple[str, ...]:
     this module.
     """
     return tuple(tool.name for tool in _tool_manager(server).list_tools())
+
+
+def instrument_mutation_handler(
+    server: MCPServer[AppContext], name: str, *, risk: str
+) -> Tool | None:
+    """Wrap a registered mutation handler in the audit recorder.
+
+    ``Tool.run`` calls ``self.fn`` and re-derives neither the signature nor the schemas, so
+    replacing the callable after registration adds the audit record without touching what
+    the tool publishes: the title, description, annotations, ``inputSchema`` and
+    ``outputSchema`` all still come from the ``FuncMetadata`` built at registration. The
+    wrapper is async, like every handler the SDK registers as a tool, so the ``is_async``
+    flag the SDK recorded stays correct.
+
+    The wrapper copies the handler's ``__dict__`` (through ``functools.wraps``), so the
+    ``__mcp_risk__`` marker :func:`~sophos_firewall_mcp.tools.registration.register_tool`
+    stored stays readable by
+    :func:`~sophos_firewall_mcp.tools.registration.registered_tool_risks`, and
+    ``inspect.getsource`` still reports the domain handler rather than the wrapper.
+
+    Args:
+        server: The server whose tool has just been registered.
+        name: The registered tool name.
+        risk: The declared risk level (``"high"`` or ``"normal"``), reported verbatim.
+
+    Returns:
+        The registered tool, or ``None`` if the SDK did not keep it.
+    """
+    tool = _registered_tool(server, name)
+    if tool is None:  # pragma: no cover - add_tool registered it immediately before
+        return None
+    tool.fn = audited_mutation(tool.fn, tool=name, risk=risk)
+    return tool
 
 
 def registered_read_only_tool_names(server: MCPServer[AppContext]) -> tuple[str, ...]:

@@ -64,6 +64,7 @@ from sophos_firewall_mcp.models.common import (
     ObjectName,
     ObjectNameOrId,
     ObjectRef,
+    MutationResultMixin,
     OutputModel,
     validate_object_name,
     validate_object_name_or_id,
@@ -1416,32 +1417,7 @@ class FirewallRuleOutputBase(_WireModel):
     createdAt: datetime | None = None
     updatedAt: datetime | None = None
 
-    @model_serializer(mode="wrap")
-    def _omit_an_absent_security_posture(
-        self, handler: SerializerFunctionWrapHandler
-    ) -> dict[str, Any]:
-        """Drop the opt-in members when they are ``None``.
-
-        The tool runtime serializes a result without ``exclude_none``, so a ``None`` member
-        would reach the client as an explicit ``null`` key. The three security members and
-        the derived ``requiresAuthentication`` bit are a read option: a default read must
-        return exactly the keys it returned before the option existed, so an absent
-        posture is omitted rather than published as null. ``None`` therefore means "not
-        returned here", never "disabled".
-        """
-        data: dict[str, Any] = handler(self)
-        for member in (
-            "securityFeatures",
-            "userAuthentication",
-            "exclusions",
-            "requiresAuthentication",
-        ):
-            if data.get(member) is None:
-                data.pop(member, None)
-        return data
-
-
-class FirewallRuleOutput(FirewallRuleOutputBase):
+class FirewallRuleOutput(MutationResultMixin, FirewallRuleOutputBase):
     """A firewall rule of either IP family, projected for MCP output.
 
     ``ipFamily`` is the family the rule was read from, so one merged tool can return both
@@ -1454,6 +1430,38 @@ class FirewallRuleOutput(FirewallRuleOutputBase):
     ipFamily: Literal["ipv4", "ipv6"]
     sourceNetworks: Ipv4NetworkMatchOutput | Ipv6NetworkMatchOutput | None = None
     destinationNetworks: Ipv4NetworkMatchOutput | Ipv6NetworkMatchOutput | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_members(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Drop the unset opt-in members and the unset ``confirmation`` disposition.
+
+        The tool runtime serializes a result without ``exclude_none`` (mcp 2.3.0), so a
+        ``None`` member would reach the client as an explicit ``null`` key.
+
+        * The three security members and the derived ``requiresAuthentication`` bit are a
+          read option: a default read must return exactly the keys it returned before the
+          option existed, so an absent posture is omitted rather than published as null.
+          ``None`` therefore means "not returned here", never "disabled".
+        * ``confirmation`` is mutation-only: an unset disposition (every read, every
+          ``normal`` mutation) is omitted so the payload is unchanged.
+
+        This serializer lives on the concrete rule model rather than on
+        :class:`FirewallRuleOutputBase` because it has to combine both rules: the
+        :class:`~sophos_firewall_mcp.models.common.MutationResultMixin` first in the MRO
+        carries a serializer for ``confirmation`` alone, and a model declares only one
+        wrap serializer.
+        """
+        data: dict[str, Any] = handler(self)
+        for member in (
+            "confirmation",
+            "securityFeatures",
+            "userAuthentication",
+            "exclusions",
+            "requiresAuthentication",
+        ):
+            if data.get(member) is None:
+                data.pop(member, None)
+        return data
 
 
 class ListFirewallRulesOutput(ListPage[FirewallRuleOutput]):
@@ -1559,14 +1567,14 @@ class ListFirewallRuleSummariesOutput(ListFirewallRulesOutput):
     items: list[FirewallRuleSummary]  # type: ignore[assignment]
 
 
-class DeleteFirewallRuleOutput(_WireModel):
+class DeleteFirewallRuleOutput(MutationResultMixin, _WireModel):
     """The result of deleting one firewall rule."""
 
     deleted: bool
     idOrName: str
 
 
-class MoveFirewallRuleOutput(_WireModel):
+class MoveFirewallRuleOutput(MutationResultMixin, _WireModel):
     """The result of moving one firewall rule."""
 
     moved: bool = True

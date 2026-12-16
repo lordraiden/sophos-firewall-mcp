@@ -52,6 +52,7 @@ authorization controls.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Awaitable, Callable
 
 from mcp.server.elicitation import (
@@ -67,6 +68,11 @@ from pydantic import BaseModel, Field
 
 from sophos_firewall_mcp.config import ConfirmationMode
 from sophos_firewall_mcp.context import AppContext
+from sophos_firewall_mcp.models.common import ConfirmationDisposition
+from sophos_firewall_mcp.tools.mutation_audit import (
+    note_confirmation_disposition,
+    record_refused,
+)
 from sophos_firewall_mcp.tools.registration import Risk
 
 __all__ = [
@@ -77,6 +83,8 @@ __all__ = [
     "high_risk_confirmation",
     "require_confirmation",
 ]
+
+logger = logging.getLogger(__name__)
 
 #: The impact sentence every delete asks with: a delete removes stored configuration.
 IRREVERSIBLE_IMPACT = "This is irreversible and cannot be undone."
@@ -218,12 +226,27 @@ def high_risk_confirmation(
         if when is not None and not when(request):
             # Nothing to ask: the effect is not immediate, so the normal-risk path applies.
             # The SDK accepts a plain return value and wraps it as an accepted outcome.
+            note_confirmation_disposition(ConfirmationDisposition.NOT_REQUIRED)
             return DestructiveConfirmation(confirm=True)
         if not _client_can_elicit(ctx):
             if _confirmation_mode(ctx) is ConfirmationMode.AUTO:
                 # Documented compatibility mode: the deployment explicitly opted out of the
-                # fail-closed behaviour for clients that cannot answer.
+                # fail-closed behaviour for clients that cannot answer. That is a deliberate
+                # gap in an approval gate, so it is never silent: one WARNING names the tool,
+                # the action and the target, and the result carries confirmation="auto-bypassed".
+                logger.warning(
+                    "confirmation auto-bypassed: SOPHOS_CONFIRMATION_MODE=auto and the client "
+                    "declared no form-mode elicitation, so tool %r ran the high-risk action "
+                    "%r on target %r without asking",
+                    getattr(resolve, "__mcp_tool_name__", None),
+                    action,
+                    target(request),
+                )
+                note_confirmation_disposition(ConfirmationDisposition.AUTO_BYPASSED)
                 return DestructiveConfirmation(confirm=True)
+            # Fail closed: nothing is sent, and the refusal is recorded before the handler
+            # (which would have emitted the record) can run.
+            record_refused(tool=getattr(resolve, "__mcp_tool_name__", None), request=request)
             raise ToolError(
                 f"{action} requires confirmation, but the client did not declare form-mode "
                 "elicitation support and SOPHOS_CONFIRMATION_MODE is not 'auto'; nothing was "

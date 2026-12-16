@@ -39,6 +39,7 @@ from sophos_firewall_mcp.models.common import (
     ObjectName,
     ObjectNameOrId,
     ObjectRef,
+    MutationResultMixin,
     OutputModel,
     validate_object_name_or_id,
 )
@@ -709,7 +710,7 @@ Address = Annotated[
 """Any address object of either family, discriminated on the required ``type`` member."""
 
 
-class AddressResult(_OutputModel):
+class AddressResult(MutationResultMixin, _OutputModel):
     """Object-rooted wrapper for a single address response of either family.
 
     A plain union return annotation would be wrapped by the SDK under ``result``; this
@@ -723,7 +724,7 @@ class AddressResult(_OutputModel):
 # -- FQDN addresses --------------------------------------------------------------------
 
 
-class FqdnAddress(_OutputModel):
+class FqdnAddress(MutationResultMixin, _OutputModel):
     """An FQDN address object. The API only requires ``id`` in the response."""
 
     id: str
@@ -842,7 +843,7 @@ class Ipv6AddressGroupUpdateInput(_InputModel):
     )
 
 
-class AddressGroupOutput(Ipv4AddressGroup, Ipv6AddressGroup):
+class AddressGroupOutput(MutationResultMixin, Ipv4AddressGroup, Ipv6AddressGroup):
     """An address group of either family.
 
     The two family projections differ only in the member list (``ipv4Addresses`` or
@@ -866,7 +867,7 @@ AddressGroupUpdateInput = Annotated[
 """The update request of the merged ``address_group_update`` tool."""
 
 
-class FqdnAddressGroup(_OutputModel):
+class FqdnAddressGroup(MutationResultMixin, _OutputModel):
     """An FQDN address group. Members are name references to FQDN address objects."""
 
     id: str
@@ -1027,7 +1028,7 @@ class MacAddressUpdateInput(_InputModel):
         return self
 
 
-class MacAddressResult(_OutputModel):
+class MacAddressResult(MutationResultMixin, _OutputModel):
     """Object-rooted wrapper for a single MAC address response."""
 
     address: MacAddress
@@ -1590,7 +1591,7 @@ ServiceDetailOutput = Annotated[
 """One protocol-specific service detail entry as returned by the appliance."""
 
 
-class Service(_OutputModel):
+class Service(MutationResultMixin, _OutputModel):
     """A network service. The API requires ``name``, ``type`` and ``services``."""
 
     id: str | None = None
@@ -1642,7 +1643,7 @@ class ServiceListInput(ListQuery):
         return params
 
 
-class ServiceGroup(_OutputModel):
+class ServiceGroup(MutationResultMixin, _OutputModel):
     """A service group. Members are name references to existing services."""
 
     id: str

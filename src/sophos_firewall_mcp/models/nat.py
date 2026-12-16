@@ -58,6 +58,7 @@ from sophos_firewall_mcp.models.common import (
     IpFamily,
     ListPage,
     ObjectRef,
+    MutationResultMixin,
     OutputModel,
     validate_object_name,
 )
@@ -978,7 +979,7 @@ class NatRuleSnatOverrideOutput(_Output):
     translatedSource: NatRuleTranslationOutput | None = None
 
 
-class NatRuleOutput(_Output):
+class NatRuleOutput(MutationResultMixin, _Output):
     """One NAT rule, projected from the appliance payload.
 
     This is the explicit, bounded projection the tools publish: the field names are the
@@ -1035,7 +1036,7 @@ class NatRuleOutput(_Output):
     updatedAt: datetime | None = None
 
 
-class NatRuleDeleteOutput(_Output):
+class NatRuleDeleteOutput(MutationResultMixin, _Output):
     """Result of a single NAT-rule delete.
 
     The shared client's ``delete`` primitive discards the response body, so ``deleted`` is
@@ -1047,7 +1048,7 @@ class NatRuleDeleteOutput(_Output):
     idOrName: str = Field(description="Identifier the delete was issued for.")
 
 
-class NatRuleMoveOutput(_Output):
+class NatRuleMoveOutput(MutationResultMixin, _Output):
     """Result of a NAT-rule move: the appliance returns an empty success body.
 
     The applied request is echoed instead of inventing a response shape. ``referenceItem``

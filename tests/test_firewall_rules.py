@@ -828,7 +828,11 @@ async def test_delete_ipv4_contract(router: Any) -> None:
     assert request.method == "DELETE"
     assert "content-type" not in request.headers
     assert request.content == b""
-    assert result.structured_content == {"deleted": True, "idOrName": "allow-lan-to-wan"}
+    assert result.structured_content == {
+        "deleted": True,
+        "idOrName": "allow-lan-to-wan",
+        "confirmation": "accepted",
+    }
 
 
 async def test_delete_ipv6_contract(router: Any) -> None:
@@ -889,6 +893,7 @@ async def test_move_ipv4_contract(router: Any) -> None:
         "name": "allow-lan-to-wan",
         "position": "after",
         "referenceItem": {"name": "allow-dns"},
+        "confirmation": "accepted",
     }
 
 
