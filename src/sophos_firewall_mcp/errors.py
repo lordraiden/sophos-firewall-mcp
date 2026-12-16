@@ -14,6 +14,8 @@ The hierarchy is the contract consumed by the domain adapters and by #26:
 * :class:`SophosConflictError` -- 409.
 * :class:`SophosTransportError` -- connect/DNS/TLS/timeout failures on a read.
 * :class:`SophosAmbiguousWriteError` -- a write whose outcome is unknown; never retried.
+* :class:`SophosReadOnlyError` -- a write refused locally because read-only mode is enabled;
+  it never reaches the network.
 """
 
 from __future__ import annotations
@@ -83,3 +85,14 @@ class SophosAmbiguousWriteError(SophosAPIError):
 
 class SophosTransportError(SophosAPIError):
     """The appliance could not be reached or did not answer in time (read operations)."""
+
+
+class SophosReadOnlyError(SophosAPIError):
+    """A write was refused by the transport because ``SOPHOS_READ_ONLY_MODE`` is enabled.
+
+    This is the second defence layer: :func:`~sophos_firewall_mcp.tools.registration.register_tool`
+    already refuses to register mutation tools, but a caller that constructs its own
+    :class:`~sophos_firewall_mcp.client.SophosRestClient` (a test, a future adapter) must not be
+    able to POST, PATCH or DELETE either. The refusal happens before the request is built, so the
+    appliance never sees it and :attr:`~SophosAPIError.status` is always ``None``.
+    """
