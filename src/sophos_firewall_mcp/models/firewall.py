@@ -56,6 +56,7 @@ from sophos_firewall_mcp.models.common import (
     ObjectName,
     ObjectNameOrId,
     ObjectRef,
+    MutationResultMixin,
     OutputModel,
     validate_object_name,
     validate_object_name_or_id,
@@ -1214,7 +1215,7 @@ class FirewallRuleOutputBase(_WireModel):
     updatedAt: datetime | None = None
 
 
-class FirewallRuleOutput(FirewallRuleOutputBase):
+class FirewallRuleOutput(MutationResultMixin, FirewallRuleOutputBase):
     """A firewall rule of either IP family, projected for MCP output.
 
     ``ipFamily`` is the family the rule was read from, so one merged tool can return both
@@ -1240,14 +1241,14 @@ class ListFirewallRulesOutput(ListPage[FirewallRuleOutput]):
     wafRulesSkipped: int = Field(default=0, ge=0)
 
 
-class DeleteFirewallRuleOutput(_WireModel):
+class DeleteFirewallRuleOutput(MutationResultMixin, _WireModel):
     """The result of deleting one firewall rule."""
 
     deleted: bool
     idOrName: str
 
 
-class MoveFirewallRuleOutput(_WireModel):
+class MoveFirewallRuleOutput(MutationResultMixin, _WireModel):
     """The result of moving one firewall rule."""
 
     moved: bool = True

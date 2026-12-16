@@ -259,6 +259,10 @@ tool keeps its high-risk classification. The gate is a human approval step, **no
 boundary: the Sophos administrator profile, the API allowlist and the host-side policy
 remain the effective controls.
 
+Every gated result reports how the gate was resolved in `confirmation` (`accepted`, `auto-bypassed` or
+`not-required`), an `auto` bypass also logs one `WARNING`, and every mutation leaves a redacted audit
+record on `stderr`: see [Mutation audit log](#mutation-audit-log).
+
 ## Calling the tools
 
 ### Flat arguments
@@ -684,6 +688,71 @@ administrator profile or a host-side approval policy.
   instructions.
 - **Writes are not retried.** A write that times out is reported as an ambiguous write instead of being
   repeated, because repeating it could duplicate a rule or a NAT entry.
+- **Every mutation leaves a redacted audit record.** One JSONL line per mutation call goes to `stderr`
+  (see [Mutation audit log](#mutation-audit-log) below): tool, object, risk, how the confirmation was
+  resolved, HTTP status, ambiguity and outcome. No request or response body, no free text, no API key.
+
+### Mutation audit log
+
+Every mutation tool call writes exactly one **redacted JSONL record** to `stderr`, through the dedicated
+`sophos_firewall_mcp.audit` logger. The record is the whole log line — no timestamp prefix, level or
+logger name is added around it, and the logger does not propagate to the root handler — so `jq` reads a
+captured stream directly. Read-only tools never write a record.
+
+```json
+{"ts":"2026-12-16T20:11:04.518Z","tool":"firewall_rule_set_enabled","ip_family":"ipv4","target":"allow-lan-to-wan","risk":"high","confirmation":"accepted","http_status":200,"ambiguous":false,"duration_ms":41.152,"outcome":"succeeded"}
+```
+
+| Field | Meaning |
+|---|---|
+| `ts` | When the record was written (the end of the call), ISO-8601 UTC, millisecond precision. |
+| `tool` | The registered tool name. |
+| `ip_family` | `ipv4` / `ipv6` from the request, or `null` for a tool whose API has no family axis. |
+| `target` | The object identifier named by the request (`name`, else `id_or_name`, else `id`), or `null`. |
+| `risk` | `high` or `normal`, as declared at registration. |
+| `confirmation` | `accepted`, `declined`, `cancelled`, `auto-bypassed`, `not-required`, `refused`. |
+| `http_status` | Status of the failure's typed error, else the last response the handler decoded; `null` when no response arrived. |
+| `ambiguous` | `true` for an ambiguous write: the request may have been applied and is never retried. |
+| `duration_ms` | Wall time of the handler body. Argument validation and the confirmation round trip are not included. |
+| `outcome` | `succeeded`, `failed` (sent, then raised) or `refused` (nothing was sent). |
+
+`confirmation` tells the gate's story. `accepted` means a client was asked and answered; `declined`,
+`cancelled` and `refused` mean the call aborted with no request sent (`refused` also covers an `accept`
+without `confirm`, and the fail-closed path when the client declared no form-mode `elicitation`
+capability); `auto-bypassed` means `SOPHOS_CONFIRMATION_MODE=auto` let a high-risk change through for a
+client that cannot answer; `not-required` means the change was not immediately effective (the
+argument-conditional gates) or the mutation is `normal`.
+
+Two rules keep the log safe to ship:
+
+- **Allowlist, not filtering.** A record is assembled from the ten fields above. The API key, request and
+  response bodies, the elicitation `message`, `description` text, authentication passwords and any other
+  free text are never copied into it. `target` is the only caller-supplied string, and it is an object
+  identifier.
+- **`stderr` only.** `stdout` stays reserved for the MCP protocol; a test drives the real STDIO
+  subprocess and asserts every stdout line is a JSON-RPC message.
+
+**Visibility of an `auto` bypass.** A bypass is never silent: the resolver logs one `WARNING` naming the
+tool, the action and the target, and the gated tool's result carries `confirmation: "auto-bypassed"`
+(the field is published on every gated mutation result; it is absent from reads and from `normal`
+mutations, whose JSON is unchanged). An argument-conditional gate that decided not to ask reports
+`confirmation: "not-required"`. Audit both:
+
+```bash
+# Every high-risk change that ran without a human answering (0.10.0+).
+jq -c 'select(.risk == "high" and .confirmation != "accepted")' audit.jsonl
+
+# The last day of mutations on one rule, newest last.
+jq -c 'select(.target == "allow-lan-to-wan") | {ts, tool, confirmation, http_status, outcome}' audit.jsonl
+
+# Ambiguous writes: reconcile these with a read before retrying anything.
+jq -c 'select(.ambiguous)' audit.jsonl
+```
+
+One case is not recorded: a call the MCP SDK rejects *before* the handler runs for a reason other than
+the gate's own decision — a transport that cannot carry the elicitation question, or a rejected
+multi-round resume state. The gate's own fail-closed decision is recorded (`outcome: "refused"`), and so
+is every call that reached a handler.
 
 ## Invocation rate and concurrency
 

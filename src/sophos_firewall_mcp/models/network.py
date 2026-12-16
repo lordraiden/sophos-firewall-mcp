@@ -45,7 +45,14 @@ from pydantic import (
     model_validator,
 )
 
-from .common import IpFamily, ObjectName, ObjectNameOrId, ObjectRef, OutputModel
+from .common import (
+    IpFamily,
+    MutationResultMixin,
+    ObjectName,
+    ObjectNameOrId,
+    ObjectRef,
+    OutputModel,
+)
 from .objects import serialize_epoch_sentinel
 
 __all__ = [
@@ -831,7 +838,7 @@ class InterfaceIpv6(_Output):
     secondaryAddresses: list[InterfaceSecondaryAddress] = Field(default_factory=list)
 
 
-class NetworkInterface(_Output):
+class NetworkInterface(MutationResultMixin, _Output):
     """One network interface, projected from the API's interface object.
 
     ``type`` is the field the VLAN tools rely on: only ``vlan`` interfaces may be written.
@@ -858,7 +865,7 @@ class NetworkInterface(_Output):
     updatedAt: datetime | None = None
 
 
-class InterfaceDeleteOutput(_Output):
+class InterfaceDeleteOutput(MutationResultMixin, _Output):
     """Result of ``deleteNetworkInterface``."""
 
     deleted: bool

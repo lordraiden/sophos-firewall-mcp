@@ -28,6 +28,7 @@ import asyncio
 import logging
 import random
 import re
+from contextvars import ContextVar
 from typing import Any, Mapping
 
 import httpx
@@ -43,9 +44,35 @@ from .errors import (
     SophosValidationError,
 )
 
-__all__ = ["SophosRestClient"]
+__all__ = ["LAST_HTTP_STATUS", "SophosRestClient", "reset_last_http_status"]
 
 logger = logging.getLogger(__name__)
+
+#: The status of the last response the client decoded in the current asyncio task.
+#:
+#: The mutation audit record (``sophos_firewall_mcp.tools.mutation_audit``) needs the HTTP
+#: status of the call it is logging, and the client returns only the decoded body or raises
+#: an exception. A :class:`~contextvars.ContextVar` carries it out of band without widening
+#: the transport API and without the record having to parse an exception message.
+#:
+#: Semantics: :meth:`SophosRestClient._decode` sets it per response, in the task that is
+#: awaiting the request, so two concurrent tool calls never see each other's status. It is
+#: **not** cleared by the client, because a handler can make several requests and the
+#: interesting one is the last: the audit wrapper clears it (:func:`reset_last_http_status`)
+#: immediately before the handler runs, so ``None`` at logging time means *this* call never
+#: decoded a response -- a transport failure or an ambiguous write -- rather than "no
+#: status was ever recorded".
+LAST_HTTP_STATUS: ContextVar[int | None] = ContextVar("sophos_last_http_status", default=None)
+
+
+def reset_last_http_status() -> None:
+    """Forget the previous response status in the current task.
+
+    Called by the mutation audit wrapper before the handler runs so a stale status from an
+    earlier call in the same task cannot be attributed to a call that never got a response.
+    """
+    LAST_HTTP_STATUS.set(None)
+
 
 #: Methods that carry a JSON request body and therefore a ``Content-Type`` header.
 _JSON_BODY_METHODS = frozenset({"POST", "PATCH"})
@@ -386,6 +413,8 @@ class SophosRestClient:
 
     def _decode(self, method: str, path: str, response: httpx.Response) -> Any:
         status = response.status_code
+        # Published to the audit record out of band; see LAST_HTTP_STATUS for the scope.
+        LAST_HTTP_STATUS.set(status)
         if status in _SUCCESS_STATUSES:
             if status == 204 or not response.content:
                 return None

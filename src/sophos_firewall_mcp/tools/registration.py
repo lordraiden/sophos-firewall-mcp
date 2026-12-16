@@ -103,6 +103,7 @@ from .sdk_compat import (
     IP_FAMILY_DESCRIPTION,
     _registered_tool,
     flatten_arguments,
+    instrument_mutation_handler,
     registered_tool_names,
 )
 
@@ -355,6 +356,11 @@ def register_tool(
             annotations=resolved_annotations,
         )
         flatten_arguments(server, name)
+        if kind is ToolKind.MUTATION and risk is not None:
+            # One redacted audit record per mutation invocation (issue #94). The handler the
+            # decorator returns stays the plain domain function, so it is still directly
+            # callable in tests; only the callable the SDK dispatches to is wrapped.
+            instrument_mutation_handler(server, name, risk=risk.value)
         return fn
 
     return decorator
@@ -393,8 +399,15 @@ def _confirmation_resolver(fn: ToolHandlerT, *, name: str) -> Callable[..., Any]
 
 
 def _check_confirmation_gate(fn: ToolHandlerT, *, risk: Risk | None, name: str) -> None:
-    """Reject a handler whose declared confirmation gate disagrees with its risk level."""
+    """Reject a handler whose declared confirmation gate disagrees with its risk level.
+
+    The resolver is also named here. It runs before the handler body, so its own fail-closed
+    decision is the one case the mutation audit wrapper cannot observe; carrying the tool
+    name on the resolver lets that refusal record say which tool refused (issue #94).
+    """
     resolver = _confirmation_resolver(fn, name=name)
+    if resolver is not None:
+        setattr(resolver, "__mcp_tool_name__", name)
     if risk is Risk.HIGH:
         if resolver is None or getattr(resolver, "__mcp_risk__", None) != Risk.HIGH.value:
             raise ValueError(
