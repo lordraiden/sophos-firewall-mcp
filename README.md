@@ -17,14 +17,17 @@ It is not the Sophos Central Firewall Management API: the only backend is
 `https://<SOPHOS_HOST>:<SOPHOS_PORT>/api/firewall-config/v1` on the appliance itself, authenticated with a
 Bearer API key.
 
-> **0.9.1 is the current release.** It is a patch release that adds `SOPHOS_CONFIRMATION_MODE`:
-> `required` (the default) keeps the **24 high-risk mutations** failing closed when the client cannot
-> answer a form-mode confirmation, while `auto` is the explicit compatibility opt-in for a host whose
-> MCP client implements no elicitation — a capable client is still asked. It carries the 0.9.0 policy
-> itself: every mutation declares one of two risk levels, the 24 high-risk changes (21 static, 3
-> argument-conditional) confirm and fail closed, and the 14 normal mutations run without asking. No
-> tool is renamed, added or removed and no argument changes; the surface stays at 112 tools and the
-> catalog is 494,055 bytes. **0.8.0
+> **0.10.0 is the current release.** It closes seven issues (#92–#98): opt-in rule security posture
+> (`include: ["security_features"]`), a `view: "summary"` triage view for `firewall_rule_list`,
+> `position: null` on filtered rule lists, an `explain_connectivity` that refuses verdicts it cannot
+> prove (with `notVerifiableReasons` and SD-WAN disclosure), a redacted JSONL mutation audit log with
+> a `confirmation` result field, transport-level read-only enforcement, and an opt-in read-only
+> `management` domain (14 tools, published only when `SOPHOS_TOOL_DOMAINS` names it). No tool is
+> renamed or removed: the default surface stays at **112 tools** (74 read-only / 38 mutations) and
+> the catalog is **524,950 bytes**. **0.9.1 added `SOPHOS_CONFIRMATION_MODE`:** `required` (the
+> default) keeps the **24 high-risk mutations** failing closed when the client cannot answer a
+> form-mode confirmation, while `auto` is the explicit compatibility opt-in for a host whose
+> MCP client implements no elicitation — a capable client is still asked. **0.8.0
 > introduced the confirmation transport, the domain selector, the invocation rate limit, the exact
 > `mcp==2.3.0` pin and JSON-RPC `-32602` errors:** its four gated deletes are unchanged. **0.7.0
 > remains the breaking release:** the 40 IPv4/IPv6 tool pairs collapse into one tool per concept
@@ -35,7 +38,8 @@ Bearer API key.
 > Sophos wire names); 0.5.0 unified every published *input* parameter on snake_case; 0.4.0 was the
 > breaking, REST-only migration: the XML transport, the XML credentials, the raw XML tool, the
 > semantic router and FastEmbed are gone, with no compatibility mode. See
-> [`CHANGELOG.md`](CHANGELOG.md), the [0.9.1 release notes](docs/release/RELEASE-0.9.1.md), the
+> [`CHANGELOG.md`](CHANGELOG.md), the [0.10.0 release notes](docs/release/RELEASE-0.10.0.md), the
+> [0.9.1 release notes](docs/release/RELEASE-0.9.1.md), the
 > [0.9.0 release notes](docs/release/RELEASE-0.9.0.md), the
 > [0.8.0 release notes](docs/release/RELEASE-0.8.0.md), the
 > [0.7.1 release notes](docs/release/RELEASE-0.7.1.md), the
@@ -71,12 +75,14 @@ Bearer API key.
 
 ## What it does
 
-- **112 typed tools across 11 domains** (the complete catalog; `SOPHOS_TOOL_DOMAINS` publishes a
+- **112 typed tools across 11 domains** (the default catalog; `SOPHOS_TOOL_DOMAINS` publishes a
   subset), covering 145 audited operations of the checked-in OpenAPI
   contract (`firewall_config_openapi.yaml`, 700 operations) plus 5 composite tools that add no new
   endpoint. The IPv4 and IPv6 families share one tool each, selected by a required `ip_family`
   argument. Every tool maps to a documented `operationId`; the mapping is in
-  [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md).
+  [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md). One further domain, the **opt-in read-only
+  `management` domain** (14 tools), is published only when `SOPHOS_TOOL_DOMAINS` names it, so it
+  does not change the default surface or its size.
 - **One shared async REST client** (`httpx.AsyncClient`) created in the MCP lifespan and closed exactly
   once on shutdown. No client is created per tool call.
 - **Typed, bounded inputs and outputs.** Outputs are Pydantic DTOs with an object root, never raw Sophos
@@ -156,8 +162,10 @@ one key across automations.
 take arguments. The Access column shows whether a domain exposes mutation tools; with
 `SOPHOS_READ_ONLY_MODE=true` the server registers **74 tools and 0 mutations**.
 
-This is the complete catalog. A deployment that needs only some of it sets `SOPHOS_TOOL_DOMAINS` to
-publish just those domains — see [Domain selection](#domain-selection).
+This is the complete **default** catalog. A deployment that needs only some of it sets
+`SOPHOS_TOOL_DOMAINS` to publish just those domains — see [Domain selection](#domain-selection).
+One additional domain, **`management`**, is opt-in and read-only: it is not part of the 112 tools,
+never registers a mutation, and is published only when `SOPHOS_TOOL_DOMAINS` names it.
 
 The server publishes its identity in `serverInfo`: `name`, `title`, `version`, `websiteUrl` and a
 `description` taken verbatim from the installed package metadata. The description names the product
@@ -178,10 +186,13 @@ computed per instance.
 | Network architecture | 28 | read + VLAN-only write | Interfaces, zones, gateways, static unicast routes, SD-WAN routes, DHCP servers/leases/relays, DNS settings/host entries/request routes, static neighbors. The only writes are `network_interface_create_vlan`, `network_interface_update_vlan` and `network_interface_delete_vlan`, which read the interface first and refuse any type other than `vlan`. |
 | Network status | 2 | read-only | DNS protection status and cellular WAN modem status. |
 | Audit (composite) | 3 | read-only | `audit_firewall_rules`, `explain_connectivity`, `find_object_usage`. Configuration analysis over the audited read operations; they add no new endpoint. |
+| Management (**opt-in**) | 14 | read-only | Local-service ACL exception rules, API and support access, the administrator inventory and access profiles/permissions, login protection and MFA, security and pattern updates, log destinations, and DoS protection summary and policies. Published only when `SOPHOS_TOOL_DOMAINS=management`; not part of the 112-tool default. |
 
-Excluded by design: all bulk deletes, administrator CRUD, user groups, network-user login/logout, every
-VPN mutation, WAF rules, IPS, and the mutation families outside the VLAN-only interface writes (zones,
-gateways, routes, SD-WAN, DHCP, DNS, neighbors, router advertisements, multicast, mDNS, country groups).
+Excluded by design: all bulk deletes, administrator CRUD (the opt-in `management` domain *reads* the
+administrator inventory and access profiles but cannot create, update or delete an account or a
+profile), user groups, network-user login/logout, every VPN mutation, WAF rules, IPS, and the mutation
+families outside the VLAN-only interface writes (zones, gateways, routes, SD-WAN, DHCP, DNS, neighbors,
+router advertisements, multicast, mDNS, country groups).
 The full per-operation inventory, with the reason for every exclusion, is in
 [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md).
 
@@ -259,6 +270,10 @@ tool keeps its high-risk classification. The gate is a human approval step, **no
 boundary: the Sophos administrator profile, the API allowlist and the host-side policy
 remain the effective controls.
 
+Every gated result reports how the gate was resolved in `confirmation` (`accepted`, `auto-bypassed` or
+`not-required`), an `auto` bypass also logs one `WARNING`, and every mutation leaves a redacted audit
+record on `stderr`: see [Mutation audit log](#mutation-audit-log).
+
 ## Calling the tools
 
 ### Flat arguments
@@ -300,7 +315,8 @@ A **no-argument read** — the tool publishes no properties, so `arguments` is e
 ```
 
 A **paginated list** — `firewall_rule_list` publishes `ip_family`, `page`, `page_size`,
-`page_total`, `name_contains` and `name_not_equals`:
+`page_total`, `name_contains`, `name_not_equals`, the opt-in `include` and the output
+`view`:
 
 ```json
 {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -333,6 +349,67 @@ inferred."* — on the 32 tools that require it and on the union variants, so th
 same everywhere. The three audit composites keep their own optional description, where omitting the
 field means "all families" (`find_object_usage` also accepts `fqdn`).
 
+### Verifying a written rule's security posture
+
+`firewall_rule_get` and `firewall_rule_list` take an optional `include` list. Passing
+`include: ["security_features"]` adds the rule's security posture to every returned rule:
+
+- `securityFeatures` — the IPS, web, application, TLS-decryption, zero-day, email-scanning and QoS
+  policies and flags;
+- `userAuthentication` — the user/user-group selection and its two flags;
+- `exclusions` — the zones, networks and services the rule excludes.
+
+```json
+{"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+ "params": {"name": "firewall_rule_get",
+            "arguments": {"ip_family": "ipv4", "id_or_name": "Allow LAN to WAN",
+                          "include": ["security_features"]}}}
+```
+
+This is the verification path for a write. `firewall_rule_create` and `firewall_rule_update` accept
+the same members, so you can write a rule and read it back to confirm the applied posture — the IPS
+and web policies, TLS decryption, the user-authentication requirement and the exclusions — instead
+of opening the Web Admin Console. `firewall_rule_list` honours the option per rule, so a whole page
+can be checked in one call, and each rule then also reports the one-bit
+`requiresAuthentication` (whether it carries a user-authentication selection), so a read does not
+have to reimplement the presence test.
+
+The projection is **opt-in** so the default response and the published catalog stay compact: without
+`include` the three members are absent, and an absent member always means **not returned**, never
+"disabled" — `false` is a deliberate off, `null`/absent is a missing answer. The read's `include` is
+a tool-side selector and is never sent to the appliance. The two audit tools do not request it;
+`explain_connectivity` reads the schedule, user authentication and exclusions it needs for its own
+verdict.
+
+### Scanning a rule base: `view: "summary"`
+
+`firewall_rule_list` takes an output `view`, defaulting to `full`. `view: "summary"` returns a
+bounded triage projection per rule instead of the whole rule:
+
+- identity and order: `id`, `name`, `position`, `ipFamily`;
+- state: `enabled`, `action`, `logTraffic`, `requiresAuthentication`;
+- coverage: `sourceZones`, `destinationZones`, `sourceNetworks`, `destinationNetworks`,
+  `servicesOrGroups`, `schedule`.
+
+The `description`, `createdAt`, `updatedAt`, the security posture (`securityFeatures`,
+`userAuthentication`, `exclusions`) and the full `userAuthentication` object are absent; a member
+the appliance did not return is omitted rather than published as `null`. The page envelope is
+unchanged: `items`, `pages` and `wafRulesSkipped` keep their shape.
+
+Summary is for triage only. It carries enough identity (`id`, or the exact `name`) to call
+`firewall_rule_get`, and a rule must be read in full before it is cloned or mutated: a summary is
+not a rule body. The security posture is a full-view option, so `include` together with
+`view: "summary"` is rejected before any request instead of silently dropping the requested
+members.
+
+**`position` semantics.** The API does not return a rule's evaluation position, so the tool derives
+it only where it is exact: on an **unfiltered** list, from the page offset and the item's index
+(`(page − 1) × page_size + index + 1`, counted over the appliance's page, so a WAF rule still
+consumes a number). A **filtered** list (`name_contains`/`name_not_equals`) numbers the filtered
+sequence, which is not the rule base's order, so every item reports `position: null`; so does a
+single-object read or write, where the position is not returned at all. `null` always means "not
+derivable here", never "first rule": page through the unfiltered list when global order matters.
+
 ### Read one of `content` / `structuredContent`, not both
 
 Every successful result carries the payload **twice**: a pretty-printed JSON text block in `content`
@@ -343,18 +420,24 @@ fall back to the `content` text block otherwise; never parse both.
 
 ## Context cost
 
-`tools/list` returns all **112 tools in a single response**: **493,965 bytes** on the wire
+`tools/list` returns all **112 default tools in a single response**: **524,950 bytes** on the wire
 (the raw JSON-RPC response line over STDIO, including the trailing newline) — roughly
-**123k tokens** at ~4 bytes per token. The four-way split is:
+**131k tokens** at ~4 bytes per token. The four-way split is:
 
 | Component | Bytes | Share |
 |---|---:|---:|
-| Input schemas | 191,630 | 38.8% |
-| Output schemas | 242,915 | 49.2% |
-| Descriptions | 38,399 | 7.8% |
-| Envelope (names, titles, annotations, JSON-RPC wrapper) | 21,021 | 4.3% |
+| Input schemas | 193,660 | 36.9% |
+| Output schemas | 270,051 | 51.4% |
+| Descriptions | 40,218 | 7.7% |
+| Envelope (names, titles, annotations, JSON-RPC wrapper) | 21,021 | 4.0% |
 
-The output schemas are still the largest part, but the catalog trim removed **133,883
+The default catalog grew by **30,895 bytes (+6.3%)** against 0.9.1 (494,055 bytes): input
+191,630 → 193,660 (+2,030), output 242,915 → 270,051 (+27,136), descriptions 38,489 → 40,218
+(+1,729), envelope 21,021 unchanged. The growth is the deliberate 0.10.0 schema additions
+(`include`/posture fields for #93, `confirmation` for #94, `view`/`requiresAuthentication` for
+#98); the output-schema bound moved from 260,000 to 275,000 for the 270,051 bytes measured.
+
+The output schemas are still the largest part, but the 0.8.0 catalog trim removed **133,883
 bytes (−21.3%)** from the pre-trim baseline measured with the same script (627,848
 bytes): the repeated `$defs` model
 docstrings and field descriptions (the same `ObjectRef` definition appeared 64 times and
@@ -365,6 +448,15 @@ against the output model. `Pages` and `FirewallRuleOutput` keep their field desc
 because they document the `total`/`items` trap and the 1-based position. The measurement
 is reproducible with `scripts/measure_catalog.py`; the full method and the before/after
 table are in [`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md).
+
+The opt-in `management` domain is measured separately: a management-only selection publishes
+**14 tools** and **29,132 bytes** of catalog (4,429 input, 16,789 output, 5,369 descriptions,
+2,545 envelope), so it loads about **7k tokens** instead of 131k. All seven domains publish
+**126 tools** and **553,979 bytes** (198,089 input, 286,840 output, 45,587 descriptions,
+23,463 envelope) — **29,029 bytes** more than the default surface. The numbers are measured on the
+0.10.0 release commit, recorded in [`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md) and reproducible
+with `scripts/measure_catalog.py --domains management` and
+`scripts/measure_catalog.py --domains firewall,nat,objects,users,network,audit,management`.
 
 There is **no pagination cursor**: the pinned MCP SDK's `MCPServer` accepts
 `PaginatedRequestParams` and ignores it, and exposes no public hook to supply a page. The
@@ -385,7 +477,8 @@ The catalog is static for the process lifetime, so:
   deployment only inspects.
 - **Use domain selection** (`SOPHOS_TOOL_DOMAINS`) to publish only the domains the deployment needs:
   `SOPHOS_TOOL_DOMAINS=firewall,nat` publishes 14 tools, and adding `SOPHOS_READ_ONLY_MODE=true`
-  publishes 4. See [Domain selection](#domain-selection).
+  publishes 4. `SOPHOS_TOOL_DOMAINS=management` publishes the 14 read-only management tools (~29 KB,
+  ~7k tokens). See [Domain selection](#domain-selection).
 - The server publishes **4 resources** (`sophos://api/surface`, `sophos://coverage`,
   `sophos://read-only-policy`, `sophos://conventions`) and up to **3 prompts** (`audit_firewall`,
   `explain_flow`, `find_unused_objects`), so a client can read the contract and the conventions
@@ -415,7 +508,7 @@ The server reads exactly these thirteen environment variables. There are no XML-
 | `SOPHOS_INVOCATION_BURST` | no | `10` | Burst capacity of the invocation-rate limiter (1–1000). Excess calls fail fast with an actionable `isError` result. |
 | `SOPHOS_READ_ONLY_MODE` | no | `false` | When `true`, mutation tools are not registered at all. The application default is `false`; the shipped `.env.example` and `docker-compose.yml` default to `true`. |
 | `SOPHOS_CONFIRMATION_MODE` | no | `required` | How a high-risk mutation handles a client that cannot answer a form-mode confirmation: `required` fails closed, `auto` lets that client proceed unconfirmed while capable clients are still asked. `auto` is a deliberate compatibility opt-out; see [Mutation risk policy](#mutation-risk-policy). |
-| `SOPHOS_TOOL_DOMAINS` | no | unset (all six) | Comma-separated allowlist of the domains to publish: `firewall`, `nat`, `objects`, `users`, `network`, `audit`. Unset publishes the complete 112-tool surface. See [Domain selection](#domain-selection). |
+| `SOPHOS_TOOL_DOMAINS` | no | unset (all six default domains) | Comma-separated allowlist of the domains to publish: the six default identifiers `firewall`, `nat`, `objects`, `users`, `network`, `audit`, plus the opt-in read-only `management`. Unset publishes the complete 112-tool default surface; `management` is published only when named. See [Domain selection](#domain-selection). |
 
 Exactly one of `SOPHOS_API_KEY` / `SOPHOS_API_KEY_FILE` must be set; setting both is a startup error. The
 key is held as a `SecretStr` and never appears in logs, errors, `repr` or tool output. Environment proxy
@@ -473,7 +566,7 @@ Desktop's `claude_desktop_config.json`, or the equivalent in Cursor / Antigravit
         "-e", "SOPHOS_VERIFY_SSL",
         "-e", "SOPHOS_MAX_CONCURRENCY",
         "-e", "SOPHOS_READ_ONLY_MODE",
-        "ghcr.io/lordraiden/sophos-firewall-mcp:0.9.1"
+        "ghcr.io/lordraiden/sophos-firewall-mcp:0.10.0"
       ],
       "env": {
         "SOPHOS_HOST": "192.168.1.1",
@@ -548,7 +641,7 @@ The image is published to GHCR as **`ghcr.io/lordraiden/sophos-firewall-mcp`**.
 
 | Tag | Meaning |
 |---|---|
-| `0.9.1`, `0.9` | Stable release tags, published only from an approved release. |
+| `0.10.0`, `0.10` | Stable release tags, published only from an approved release. |
 | `latest` | Moved **only** by an approved release promotion — never by a push to `main`. |
 | `main`, `sha-<short>` | Development builds from `main`. Not a release; no stability guarantee. |
 
@@ -563,7 +656,7 @@ docker run -i --rm \
   -e SOPHOS_API_KEY_FILE=/run/secrets/sophos_api_key \
   -e SOPHOS_VERIFY_SSL=true \
   -v "$PWD/sophos_api_key:/run/secrets/sophos_api_key:ro" \
-  ghcr.io/lordraiden/sophos-firewall-mcp:0.9.1
+  ghcr.io/lordraiden/sophos-firewall-mcp:0.10.0
 ```
 
 `docker-compose.yml` in this repository is a REST-only reference: it passes the same variables, keeps
@@ -603,7 +696,10 @@ example.
 ## Read-only mode
 
 Set `SOPHOS_READ_ONLY_MODE=true` to register only the 74 read-only tools. Mutation tools are not
-registered at all, so a client cannot discover or call them. This is defence in depth, not the primary
+registered at all, so a client cannot discover or call them. Read-only mode is enforced at both
+layers: the registration layer never publishes a mutation tool, and the REST transport refuses every
+`POST`, `PATCH` and `DELETE` before the request is built (raising `SophosReadOnlyError`), so even a
+client constructed outside the registry cannot write. This is defence in depth, not the primary
 control: the API key's administrator profile is what actually authorizes a request. Use a read-only
 administrator profile for any deployment that only needs inspection.
 
@@ -619,8 +715,8 @@ mutation tools *within* the selected domains.
 ## Domain selection
 
 `SOPHOS_TOOL_DOMAINS` narrows the published tool surface to the domains a deployment needs, so a
-client is not handed 112 tool definitions when it uses six. It is a comma-separated allowlist of the
-six stable domain identifiers:
+client is not handed 112 tool definitions when it uses six. It is a comma-separated allowlist of six
+stable default domain identifiers plus one opt-in domain:
 
 | Identifier | Tools | Read-only | Mutations | What it publishes |
 |---|---:|---:|---:|---|
@@ -630,11 +726,17 @@ six stable domain identifiers:
 | `users` | 8 | 4 | 4 | General users, network users and live sessions. |
 | `network` | 50 | 47 | 3 | Interfaces, zones, gateways, routes, SD-WAN, DHCP, DNS, neighbors, IPsec VPN, SSL VPN and network status. |
 | `audit` | 3 | 3 | 0 | The three composite tools. |
+| `management` (**opt-in**) | 14 | 14 | 0 | Local-service ACL exception rules, API and support access, the administrator inventory and access profiles/permissions, login protection and MFA, security and pattern updates, log destinations, and DoS protection. |
 
-Unset (the default) registers all six domains in the order above: exactly the 112 tools, with the same
-names and the same order as before the setting existed. A selection is normalised to that order, so
-`SOPHOS_TOOL_DOMAINS=audit,firewall` and `SOPHOS_TOOL_DOMAINS=firewall,audit` publish the same catalog
-in the same order.
+Unset (the default) registers the six default domains in the order above: exactly the 112 tools, with
+the same names and the same order as before the setting existed. A selection is normalised to that
+order, so `SOPHOS_TOOL_DOMAINS=audit,firewall` and `SOPHOS_TOOL_DOMAINS=firewall,audit` publish the
+same catalog in the same order.
+
+**The `management` domain is opt-in.** It is accepted by the allowlist but never published unless it
+is named, so adding it to an existing deployment only adds tools; it cannot change the default
+surface. Selecting it alone publishes the 14 read-only management tools, and it can be combined with
+any default domain (`SOPHOS_TOOL_DOMAINS=firewall,management`).
 
 ```env
 # Only the domains this deployment needs, and only their read-only tools.
@@ -642,14 +744,32 @@ SOPHOS_TOOL_DOMAINS=firewall,nat,objects,network,audit
 SOPHOS_READ_ONLY_MODE=true
 ```
 
+**Least-privilege posture verification.** A deployment that only verifies the appliance's security
+posture can publish just the management domain, with no traffic-plane tool at all:
+
+```env
+SOPHOS_TOOL_DOMAINS=management
+SOPHOS_READ_ONLY_MODE=true
+```
+
+That publishes the 14 read-only management tools and nothing else (`tools/list` is about 29 KB
+instead of 524 KB) and answers: who can administer the firewall and with which profile, whether
+WAN-side management access and MFA are restricted, whether the appliance is patched and patterns are
+current, whether security logs leave the box, and whether DoS protection is applied. It cannot list
+or change firewall rules, NAT, objects or users; select the traffic-plane domains for that. The
+domain is read-only in both modes, so `SOPHOS_READ_ONLY_MODE` does not change its tool set.
+
 **Validation is strict.** An unknown identifier, an empty entry (`firewall,`), a blank value, a
 repeated identifier or a selection whose dependencies are missing fails startup with status `2` and
-one actionable line on `stderr`. Nothing is silently dropped, because a typo that quietly narrows the
-surface is only noticed when a client cannot find a tool.
+one actionable line on `stderr`; the message lists every accepted identifier, including
+`management`. Nothing is silently dropped, because a typo that quietly narrows the surface is only
+noticed when a client cannot find a tool.
 
 **Dependencies.** No domain depends on another domain being registered. The audit composites are the
 only cross-domain tools, and they call the other domains' adapter classes directly rather than their
 registered tools, so `SOPHOS_TOOL_DOMAINS=audit` publishes all three composites and works on its own.
+The opt-in `management` domain has no dependency either: it reads only management-plane endpoints and
+works whether or not any default domain is selected.
 The dependency model is declared in `sophos_firewall_mcp.config.DOMAIN_DEPENDENCIES` (currently
 empty) and enforced at startup, so a future domain that does need another domain's registration is
 rejected instead of failing on its first call.
@@ -659,7 +779,9 @@ rejected instead of failing on its first call.
 this process actually registered and name the domains it did not enable. A prompt is registered only
 when every tool its workflow names is registered, so a filtered instance never tells a model to call a
 tool it does not have. The full catalog totals stay visible in the resources, explicitly labelled as
-the catalog, so two deployments can be compared.
+the catalog, so two deployments can be compared. Those catalog totals describe the default surface
+(145 operations, 112 tools, six default domains); the opt-in `management` tools are additional to
+them, and the resources always report the tools this process actually registered.
 
 This is a context-budget control, not an authorization boundary: it does not replace the Sophos
 administrator profile or a host-side approval policy.
@@ -684,6 +806,72 @@ administrator profile or a host-side approval policy.
   instructions.
 - **Writes are not retried.** A write that times out is reported as an ambiguous write instead of being
   repeated, because repeating it could duplicate a rule or a NAT entry.
+- **Every mutation leaves a redacted audit record.** One JSONL line per mutation call goes to `stderr`
+  (see [Mutation audit log](#mutation-audit-log) below): tool, object, risk, how the confirmation was
+  resolved, HTTP status, ambiguity and outcome. No request or response body, no free text, no API key.
+
+### Mutation audit log
+
+Every mutation tool call that reaches the handler writes exactly one **redacted JSONL record** to
+`stderr`, through the dedicated `sophos_firewall_mcp.audit` logger. The record is the whole log
+line — no timestamp prefix, level or logger name is added around it, and the logger does not
+propagate to the root handler — so `jq` reads a captured stream directly. Read-only tools never
+write a record.
+
+```json
+{"ts":"2026-12-16T20:11:04.518Z","tool":"firewall_rule_set_enabled","ip_family":"ipv4","target":"allow-lan-to-wan","risk":"high","confirmation":"accepted","http_status":200,"ambiguous":false,"duration_ms":41.152,"outcome":"succeeded"}
+```
+
+| Field | Meaning |
+|---|---|
+| `ts` | When the record was written (the end of the call), ISO-8601 UTC, millisecond precision. |
+| `tool` | The registered tool name. |
+| `ip_family` | `ipv4` / `ipv6` from the request, or `null` for a tool whose API has no family axis. |
+| `target` | The object identifier named by the request (`name`, else `id_or_name`, else `id`), or `null`. |
+| `risk` | `high` or `normal`, as declared at registration. |
+| `confirmation` | `accepted`, `declined`, `cancelled`, `auto-bypassed`, `not-required`, `refused`. |
+| `http_status` | Status of the failure's typed error, else the last response the handler decoded; `null` when no response arrived. |
+| `ambiguous` | `true` for an ambiguous write: the request may have been applied and is never retried. |
+| `duration_ms` | Wall time of the handler body. Argument validation and the confirmation round trip are not included. |
+| `outcome` | `succeeded`, `failed` (sent, then raised) or `refused` (nothing was sent). |
+
+`confirmation` tells the gate's story. `accepted` means a client was asked and answered; `declined`,
+`cancelled` and `refused` mean the call aborted with no request sent (`refused` also covers an `accept`
+without `confirm`, and the fail-closed path when the client declared no form-mode `elicitation`
+capability); `auto-bypassed` means `SOPHOS_CONFIRMATION_MODE=auto` let a high-risk change through for a
+client that cannot answer; `not-required` means the change was not immediately effective (the
+argument-conditional gates) or the mutation is `normal`.
+
+Two rules keep the log safe to ship:
+
+- **Allowlist, not filtering.** A record is assembled from the ten fields above. The API key, request and
+  response bodies, the elicitation `message`, `description` text, authentication passwords and any other
+  free text are never copied into it. `target` is the only caller-supplied string, and it is an object
+  identifier.
+- **`stderr` only.** `stdout` stays reserved for the MCP protocol; a test drives the real STDIO
+  subprocess and asserts every stdout line is a JSON-RPC message.
+
+**Visibility of an `auto` bypass.** A bypass is never silent: the resolver logs one `WARNING` naming the
+tool, the action and the target, and the gated tool's result carries `confirmation: "auto-bypassed"`
+(the field is published on every gated mutation result; it is absent from reads and from `normal`
+mutations, whose JSON is unchanged). An argument-conditional gate that decided not to ask reports
+`confirmation: "not-required"`. Audit both:
+
+```bash
+# Every high-risk change that ran without a human answering (0.10.0+).
+jq -c 'select(.risk == "high" and .confirmation != "accepted")' audit.jsonl
+
+# The last day of mutations on one rule, newest last.
+jq -c 'select(.target == "allow-lan-to-wan") | {ts, tool, confirmation, http_status, outcome}' audit.jsonl
+
+# Ambiguous writes: reconcile these with a read before retrying anything.
+jq -c 'select(.ambiguous)' audit.jsonl
+```
+
+Calls the MCP SDK rejects *before* the handler runs are not recorded: schema-invalid arguments,
+a transport that cannot carry the elicitation question (no back channel), and a rejected
+multi-round resume state. The gate's own fail-closed decision is recorded (`outcome: "refused"`),
+and so is every call that reached a handler — including declined, cancelled and refused decisions.
 
 ## Invocation rate and concurrency
 
@@ -779,8 +967,36 @@ policy, including the threat model and residual risk, is in
   - service status — the running state of system services;
   - log query — log destinations can be configured, but logs cannot be read through this API.
 - **Audit tools are configuration analysis, not packet tests.** `explain_connectivity` reports
-  `method: config-analysis` and returns `not-verifiable` when the configuration does not contain enough
-  evidence. Findings are bounded and report truncation explicitly.
+  `method: config-analysis` and returns `not-verifiable` when the configuration does not contain
+  enough evidence; `notVerifiableReasons` names the missing classes of evidence (`schedule`,
+  `user-authentication`, `exclusions`, `sd-wan`, `unknown-zone`, `unresolved-objects`, `enabled`),
+  deduplicated and in that order. A rule is decisive only when its schedule is absent or
+  `All The Time`, it requires no user authentication and it carries no exclusions — otherwise it is
+  an indeterminate candidate, never a verdict. SD-WAN policy and its link selectors are not
+  evaluated; when SD-WAN routes are configured the response says so instead of guessing a match.
+  `audit_firewall_rules` does not request the security posture, so its findings are unchanged.
+  Findings are bounded and report truncation explicitly.
+- **A filtered `firewall_rule_list` has no evaluation position.** With `name_contains` or
+  `name_not_equals` the appliance returns the filtered sequence, not the rule base's order, so
+  every item reports `position: null`; a single-object read or write also reports `null`. `null`
+  means "not derivable here", never "first rule" — page through the unfiltered list when global
+  order matters.
+- **`firewall_rule_list`'s `outputSchema` stays the full page shape.** With `view: "summary"` the
+  result carries only the triage members, which are a strict subset of the full projection plus
+  `requiresAuthentication` (already declared by the full schema), so the result validates against
+  the published schema; the schema itself is not narrowed to the summary fields and the full rule
+  stays the contract. A summary is for triage: read the rule in full before cloning or mutating it,
+  and `include` together with `view: "summary"` is rejected before any request.
+- **The mutation audit log does not record calls the MCP SDK rejects.** A schema-invalid argument,
+  a transport with no back channel, or a rejected multi-round resume state fails before the
+  handler runs and writes no audit record. The gate's own fail-closed decision and every
+  declined/cancelled/refused decision are recorded (`outcome: "refused"`), as is every call that
+  reached a handler; read-only tools never write a record.
+- **`SOPHOS_CONFIRMATION_MODE=auto` deliberately weakens the fail-closed guarantee for incapable
+  clients.** The bypass is never silent — the resolver logs one `WARNING` naming the tool, action
+  and target, the gated result carries `confirmation: "auto-bypassed"`, and the audit record
+  carries it too — but the client was not asked. Human approval must come from the surrounding
+  workflow; leave the default `required` when the client can answer or no other approval exists.
 - **Pagination is one page per call.** The server never fetches every page automatically; request the
   next page explicitly. `pageSize` is validated to `1..100`.
 - **Excluded by design:** bulk delete, administrator CRUD, user groups, all VPN mutations, WAF, IPS, and
@@ -814,6 +1030,10 @@ documented in [`docs/live-evidence/README.md`](docs/live-evidence/README.md).
   access and phase reviews.
 - [Live evidence](docs/live-evidence/) — what was verified against a real appliance, and what was
   deferred with a reason.
+- [Release notes 0.10.0](docs/release/RELEASE-0.10.0.md) — the minor release that adds opt-in
+  rule security posture, the summary rule view, provable connectivity verdicts, the mutation audit
+  log, transport-level read-only enforcement and the opt-in management domain, with its rollback
+  plan and publication checklist.
 - [Release notes 0.9.1](docs/release/RELEASE-0.9.1.md) — the patch release that adds
   `SOPHOS_CONFIRMATION_MODE` so a client without elicitation can run the high-risk mutations under an
   explicit opt-in, with its rollback plan and publication checklist.

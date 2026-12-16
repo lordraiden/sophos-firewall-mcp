@@ -10,15 +10,19 @@ Nothing here performs I/O or knows about a specific domain: the modules are pure
 from __future__ import annotations
 
 import re
+from enum import Enum
 from typing import Annotated, Any, Callable, Generic, Literal, TypeVar
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_serializer
+from pydantic.functional_serializers import SerializerFunctionWrapHandler
 from pydantic.json_schema import GetJsonSchemaHandler, JsonSchemaValue
 from pydantic_core import CoreSchema
 
 __all__ = [
+    "ConfirmationDisposition",
     "IpFamily",
     "ListPage",
+    "MutationResultMixin",
     "ObjectName",
     "ObjectNameOrId",
     "ObjectRef",
@@ -278,6 +282,96 @@ class OutputModel(BaseModel):
         schema = handler(core_schema)
         _trim_published_schema(schema)
         return schema
+
+
+class ConfirmationDisposition(str, Enum):
+    """How a mutation's confirmation gate was resolved for one call.
+
+    The same vocabulary reaches the audit record and, for a gated tool, the result's
+    ``confirmation`` field, so an operator reading either one describes the same event the
+    same way. ``declined``, ``cancelled`` and ``refused`` describe a call that aborted
+    before any request was sent, so they only appear in the audit record: a result is only
+    published for a call that ran. ``auto-bypassed`` and ``not-required`` are the two ways
+    a high-risk change can proceed without the client answering a question.
+    """
+
+    ACCEPTED = "accepted"
+    """The client was asked and accepted; the handler ran."""
+
+    DECLINED = "declined"
+    """The client was asked and declined; nothing was sent."""
+
+    CANCELLED = "cancelled"
+    """The client cancelled the question; nothing was sent."""
+
+    AUTO_BYPASSED = "auto-bypassed"
+    """``SOPHOS_CONFIRMATION_MODE=auto`` and the client cannot answer, so the high-risk
+    change proceeded without a question."""
+
+    NOT_REQUIRED = "not-required"
+    """No question was needed: an argument-conditional gate decided the change is not
+    immediately effective, or the mutation is classified ``normal``."""
+
+    REFUSED = "refused"
+    """The gate failed closed: no usable client answer, or an ``accept`` without
+    ``confirm``. Nothing was sent."""
+
+
+class MutationResultMixin(BaseModel):
+    """The ``confirmation`` field every gated (high-risk) mutation result carries.
+
+    This is a field-only mixin, and it must be listed **first** in the bases so the
+    domain model's own fields keep their order and the disposition is published last::
+
+        class FirewallRuleOutput(MutationResultMixin, FirewallRuleOutputBase): ...
+
+    It deliberately declares no ``model_config``: the domain base already publishes its
+    own (``extra="ignore"`` and any serializers), and a config here would shadow it.
+
+    The field is only ever set for a mutation. Reads, listings and ``normal``-risk
+    mutations leave it ``None``, and the serializer below removes it from the payload when
+    it is unset, so their JSON is byte-for-byte what it was before this field existed. A
+    gated call reports ``accepted``, ``auto-bypassed`` or ``not-required`` -- the three
+    dispositions that can reach a handler -- so a caller can tell that a high-risk change
+    ran without a human answering (issue #94).
+
+    Why a serializer instead of ``exclude_none``: mcp 2.3.0 does **not** pass
+    ``exclude_none`` when it builds a tool result. ``FuncMetadata.convert_result`` dumps
+    ``structuredContent`` with ``validated.model_dump(mode="json", by_alias=True)`` and
+    builds the text block with ``pydantic_core.to_json(result, indent=2)``, so an unset
+    optional field is published as ``null`` in both channels (every existing projection
+    already carries ``"description": null`` and friends this way). A shared model would
+    therefore have added ``"confirmation": null`` to 42 read and ``normal``-mutation
+    results. Do not "simplify" this to ``exclude_none``-on-the-wire assumptions, and do not
+    reach for ``Field(exclude_if=...)``: that keyword is pydantic >= 2.12, while this
+    package declares ``pydantic>=2.0.0``.
+    """
+
+    confirmation: ConfirmationDisposition | None = Field(
+        default=None,
+        description=(
+            "How the confirmation gate was resolved: 'accepted' (the client answered), "
+            "'auto-bypassed' (SOPHOS_CONFIRMATION_MODE=auto and the client cannot answer) "
+            "or 'not-required' (the change was not immediately effective). Mutation-only."
+        ),
+    )
+
+    @model_serializer(mode="wrap")
+    def _omit_an_unset_disposition(self, handler: SerializerFunctionWrapHandler) -> Any:
+        """Publish ``confirmation`` only when a mutation set it.
+
+        The SDK serializes a tool result twice -- as ``structuredContent`` and as the
+        pretty-printed text block -- and neither dump passes ``exclude_none`` (mcp 2.3.0;
+        see the class docstring). Without this, every *read* whose model is shared with a
+        gated mutation would gain ``"confirmation": null``. Dropping the key at the model
+        keeps the promise that this field is mutation-only: an unset disposition serializes
+        exactly as it arrived from the appliance projection. The wrapper only touches this
+        one key, so no other member is dropped, renamed or reordered.
+        """
+        data = handler(self)
+        if isinstance(data, dict) and data.get("confirmation", None) is None:
+            data.pop("confirmation", None)
+        return data
 
 
 class Pages(OutputModel):

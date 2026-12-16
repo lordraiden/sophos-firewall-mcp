@@ -20,11 +20,14 @@ Domain selection
 ----------------
 ``SOPHOS_TOOL_DOMAINS`` narrows the tool surface to the domains a deployment needs, so a
 client is not handed 112 tool definitions when it uses six. The setting is a comma-separated
-allowlist of the stable identifiers in
-:data:`~sophos_firewall_mcp.config.TOOL_DOMAINS`; each identifier maps to exactly one
-``register_<domain>_tools`` function in :data:`DOMAIN_REGISTRARS`, so no handler is
-duplicated or reimplemented. Unset means :data:`DEFAULT_DOMAINS`, the complete surface, in
-the same order as before the setting existed.
+allowlist of the six stable identifiers in
+:data:`~sophos_firewall_mcp.config.TOOL_DOMAINS` plus the opt-in identifiers in
+:data:`~sophos_firewall_mcp.config.OPT_IN_TOOL_DOMAINS` (currently the read-only
+``management`` domain); each identifier maps to exactly one ``register_<domain>_tools``
+function in :data:`DOMAIN_REGISTRARS`, so no handler is duplicated or reimplemented. Unset
+means :data:`DEFAULT_DOMAINS`, the complete default surface (the six default domains), in
+the same order as before the setting existed; an opt-in domain is registered only when the
+operator names it.
 
 The two filters compose and stay independent: the domain selection decides which
 capabilities exist, and ``SOPHOS_READ_ONLY_MODE`` then removes the mutation tools *within*
@@ -95,7 +98,12 @@ from mcp.types import INTERNAL_ERROR, INVALID_PARAMS  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
 from sophos_firewall_mcp.client import SophosRestClient  # noqa: E402
-from sophos_firewall_mcp.config import ConfigurationError, Settings, TOOL_DOMAINS  # noqa: E402
+from sophos_firewall_mcp.config import (  # noqa: E402
+    ALL_TOOL_DOMAINS,
+    ConfigurationError,
+    Settings,
+    TOOL_DOMAINS,
+)
 from sophos_firewall_mcp.context import AppContext  # noqa: E402
 from sophos_firewall_mcp.models.common import trim_published_output_schema  # noqa: E402
 from sophos_firewall_mcp.mrtr import mrtr_replay_guard  # noqa: E402
@@ -119,6 +127,7 @@ from sophos_firewall_mcp.tools.sdk_compat import set_instructions  # noqa: E402
 from sophos_firewall_mcp.tools.audit import register_audit_tools  # noqa: E402
 from sophos_firewall_mcp.tools.firewall_rules import register_firewall_tools  # noqa: E402
 from sophos_firewall_mcp.tools.hosts_objects import register_objects_tools  # noqa: E402
+from sophos_firewall_mcp.tools.management import register_management_tools  # noqa: E402
 from sophos_firewall_mcp.tools.nat_rules import register_nat_tools  # noqa: E402
 from sophos_firewall_mcp.tools.network import register_network_tools  # noqa: E402
 from sophos_firewall_mcp.tools.users_auth import register_users_tools  # noqa: E402
@@ -230,11 +239,13 @@ INSTRUCTIONS = _INSTRUCTIONS_BASE + _prompt_sentence(
 
 #: Stable domain identifier -> the registration function that publishes it.
 #:
-#: The identifiers are the six domain families of the registration architecture, and each one
-#: maps to exactly one ``register_<domain>_tools`` function: selecting a domain selects the
-#: tools that function registers, with no handler duplicated or reimplemented here. ``network``
-#: also registers the VPN and status tools and ``objects`` also registers the service tools,
-#: because those are the entry points the domains already use.
+#: The identifiers are the six default domain families of the registration architecture plus
+#: the opt-in ``management`` domain, and each one maps to exactly one
+#: ``register_<domain>_tools`` function: selecting a domain selects the tools that function
+#: registers, with no handler duplicated or reimplemented here. ``network`` also registers the
+#: VPN and status tools and ``objects`` also registers the service tools, because those are
+#: the entry points the domains already use. ``management`` is never part of the default
+#: surface; it is registered only when ``SOPHOS_TOOL_DOMAINS`` names it.
 DOMAIN_REGISTRARS: Mapping[str, DomainRegistrar] = {
     "firewall": register_firewall_tools,
     "nat": register_nat_tools,
@@ -242,6 +253,7 @@ DOMAIN_REGISTRARS: Mapping[str, DomainRegistrar] = {
     "users": register_users_tools,
     "network": register_network_tools,
     "audit": register_audit_tools,
+    "management": register_management_tools,
 }
 
 #: Domain registration functions, in registration order (the complete default surface).
@@ -269,15 +281,15 @@ def _enabled_domains(registrars: Iterable[DomainRegistrar]) -> tuple[str, ...]:
     """The known domain identifiers among *registrars*, in canonical order.
 
     An explicit ``domains`` iterable is the seam the domain tests use to build a one-domain
-    server, and it may carry a registrar that is not one of the six domains (a synthetic
-    one). Such a registrar is not a domain, so it is not named here; the resources then
-    describe the tools that were actually registered instead of claiming a domain that was
-    not selected.
+    server, and it may carry a registrar that is not one of the declared domains (a
+    synthetic one). Such a registrar is not a domain, so it is not named here; the resources
+    then describe the tools that were actually registered instead of claiming a domain that
+    was not selected.
     """
     selected = tuple(registrars)
     return tuple(
         name
-        for name in TOOL_DOMAINS
+        for name in ALL_TOOL_DOMAINS
         if any(registrar is DOMAIN_REGISTRARS[name] for registrar in selected)
     )
 

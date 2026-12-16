@@ -36,7 +36,13 @@ from mcp.server.mcpserver import MCPServer
 
 from mcp.types import ToolAnnotations
 
-from sophos_firewall_mcp.config import TOOL_DOMAINS, Settings
+from sophos_firewall_mcp.config import (
+    ALL_TOOL_DOMAINS,
+    DEFAULT_TOOL_DOMAINS,
+    OPT_IN_TOOL_DOMAINS,
+    TOOL_DOMAINS,
+    Settings,
+)
 from sophos_firewall_mcp.context import AppContext
 from sophos_firewall_mcp.server import DOMAIN_REGISTRARS, INSTRUCTIONS, create_server
 from sophos_firewall_mcp.tools import (
@@ -69,13 +75,13 @@ EXPECTED_EMPTY_INPUT_TOOL_COUNT = 7
 
 #: The published input surface, pinned: property occurrences at every depth and the number
 #: of distinct names. A change here means the input schema changed.
-EXPECTED_INPUT_PROPERTY_COUNT = 1322
-EXPECTED_INPUT_PROPERTY_NAME_COUNT = 166
+EXPECTED_INPUT_PROPERTY_COUNT = 1325
+EXPECTED_INPUT_PROPERTY_NAME_COUNT = 168
 
 #: The published output surface, pinned: property occurrences at every depth and the number
 #: of distinct names. A change here means the output schema changed.
-EXPECTED_OUTPUT_PROPERTY_COUNT = 3518
-EXPECTED_OUTPUT_PROPERTY_NAME_COUNT = 430
+EXPECTED_OUTPUT_PROPERTY_COUNT = 4092
+EXPECTED_OUTPUT_PROPERTY_NAME_COUNT = 450
 
 #: The complete mutation surface, pinned tool by tool as
 #: ``(destructiveHint, idempotentHint)``. The table is the contract: a new mutation tool
@@ -875,10 +881,11 @@ async def test_every_published_input_property_is_snake_case_at_every_depth() -> 
     in both conventions and passes.
 
     The counts are pinned deliberately. 105 of the 112 tools publish at least one input
-    property (the other 7 declare no parameters), and the walk reaches 1,322 property
-    occurrences over 166 distinct names, at every depth the schema nests. A change to any
-    of those numbers means the published input surface changed and must be acknowledged
-    here rather than silently shrinking the scan.
+    property (the other 7 declare no parameters), and the walk reaches 1,325 property
+    occurrences over 168 distinct names, at every depth the schema nests. ``view`` (the
+    ``firewall_rule_list`` output selector) accounts for the last occurrence and name. A
+    change to any of those numbers means the published input surface changed and must be
+    acknowledged here rather than silently shrinking the scan.
     """
     tools = await tools_by_name()
 
@@ -925,10 +932,11 @@ async def test_every_published_output_property_is_camel_case_at_every_depth() ->
     lowercase word such as ``name`` or ``kind`` is identical in both conventions and passes.
 
     The counts are pinned deliberately. All 112 tools publish an object-rooted output
-    schema, and the walk reaches 3,518 property occurrences over 430 distinct names, at
-    every depth the schema nests. A change to any of those numbers means the published
-    output surface changed and must be acknowledged here rather than silently shrinking the
-    scan.
+    schema, and the walk reaches 4,041 property occurrences over 449 distinct names, at
+    every depth the schema nests. ``requiresAuthentication`` is the last name: the six
+    tools that project one rule now publish it, and the summary view reuses the same
+    member. A change to any of those numbers means the published output surface changed
+    and must be acknowledged here rather than silently shrinking the scan.
     """
     tools = await tools_by_name()
 
@@ -1294,3 +1302,82 @@ async def test_audit_registers_without_any_other_domain() -> None:
     for tool in tools:
         assert tool.input_schema, tool.name
         assert tool.output_schema is not None, tool.name
+
+
+# -- The opt-in management domain ------------------------------------------------------
+#
+# ``management`` is the one domain outside the default surface: it is read-only and
+# published only when ``SOPHOS_TOOL_DOMAINS`` names it. The partition above therefore stays
+# at six domains and 112 tools, and this section pins the extra surface separately.
+
+#: The exact tools the opt-in management domain registers, in registration order.
+MANAGEMENT_TOOL_NAMES: tuple[str, ...] = (
+    "acl_exception_list",
+    "acl_exception_get",
+    "api_settings_get",
+    "support_access_get",
+    "administrators_list",
+    "access_profiles_list",
+    "access_permissions_list",
+    "login_security_get",
+    "mfa_settings_get",
+    "security_updates_list",
+    "pattern_updates_get",
+    "log_destinations_list",
+    "dos_attack_summary_get",
+    "dos_policies_list",
+)
+
+
+def test_the_opt_in_domain_is_declared_beside_the_default_surface() -> None:
+    """``TOOL_DOMAINS`` stays the six default ids; the opt-in id is separate."""
+    assert OPT_IN_TOOL_DOMAINS == ("management",)
+    assert DEFAULT_TOOL_DOMAINS == TOOL_DOMAINS
+    assert ALL_TOOL_DOMAINS == TOOL_DOMAINS + OPT_IN_TOOL_DOMAINS
+    assert "management" not in DOMAIN_TOOL_NAMES
+    assert "management" in DOMAIN_REGISTRARS
+    assert len(MANAGEMENT_TOOL_NAMES) == len(set(MANAGEMENT_TOOL_NAMES)) == 14
+    assert not set(MANAGEMENT_TOOL_NAMES) & {
+        name for names in DOMAIN_TOOL_NAMES.values() for name in names
+    }
+
+
+async def test_a_management_only_selection_publishes_the_fourteen_reads() -> None:
+    server = create_server(
+        Settings(
+            host=HOST,
+            api_key=KEY,
+            verify_ssl=False,
+            timeout=5.0,
+            tool_domains=("management",),
+        )
+    )
+    tools = list(await server.list_tools())
+
+    assert [tool.name for tool in tools] == list(MANAGEMENT_TOOL_NAMES)
+    assert all(tool.annotations and tool.annotations.read_only_hint is True for tool in tools)
+    assert mutation_names({tool.name: tool for tool in tools}) == set()
+
+
+async def test_management_combines_with_the_default_domains_in_canonical_order() -> None:
+    server = create_server(
+        Settings(
+            host=HOST,
+            api_key=KEY,
+            verify_ssl=False,
+            timeout=5.0,
+            tool_domains=("management", "firewall"),
+        )
+    )
+
+    assert [tool.name for tool in await server.list_tools()] == list(
+        DOMAIN_TOOL_NAMES["firewall"]
+    ) + list(MANAGEMENT_TOOL_NAMES)
+
+
+async def test_the_default_surface_does_not_publish_the_opt_in_domain() -> None:
+    server = create_server(make_settings())
+    names = {tool.name for tool in await server.list_tools()}
+
+    assert len(names) == EXPECTED_TOOL_COUNT
+    assert not names & set(MANAGEMENT_TOOL_NAMES)

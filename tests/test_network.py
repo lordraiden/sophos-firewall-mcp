@@ -578,7 +578,7 @@ async def test_delete_vlan_pre_reads_and_then_deletes(router: Any) -> None:
     assert get.call_count == 1
     assert delete.call_count == 1
     assert delete.calls.last.request.method == "DELETE"
-    assert result.structured_content == {"deleted": True}
+    assert result.structured_content == {"deleted": True, "confirmation": "accepted"}
 
 
 async def test_create_vlan_pre_reads_the_parent_and_sends_the_vlan_body(router: Any) -> None:

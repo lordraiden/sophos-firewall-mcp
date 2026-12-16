@@ -33,6 +33,7 @@ from sophos_firewall_mcp.models.firewall import (
     CreateFirewallRuleIpv6Input,
     DscpMarking,
     FirewallRuleOutput,
+    FirewallRuleSummary,
     Ipv4Networks,
     ListFirewallRulesInput,
     ListFirewallRulesOutput,
@@ -366,6 +367,100 @@ async def test_list_ipv4_skips_waf_rules_and_reports_the_count(router: Any) -> N
     assert output is not None
     assert [item["name"] for item in output["items"]] == ["allow-lan-to-wan"]
     assert output["wafRulesSkipped"] == 1
+
+
+async def test_list_filtered_ipv4_reports_a_null_position(router: Any) -> None:
+    """#97: a filtered page numbers the filtered sequence, so it must not look global."""
+    router.get(IPV4_COLLECTION).mock(
+        return_value=httpx.Response(
+            200,
+            json=page(
+                [ipv4_rule(name="AUTHENTIK-1"), ipv4_rule(name="AUTHENTIK-37")],
+                current=1,
+                size=10,
+                maxSize=100,
+                total=4,
+            ),
+        )
+    )
+
+    result = await call(
+        make_server(), "firewall_rule_list", {"nameContains": "AUTHENTIK", "pageTotal": True}
+    )
+
+    assert result.is_error is False
+    output = result.structured_content
+    # The filtered order is not the evaluation order, so no item may look positioned.
+    assert [item["name"] for item in output["items"]] == ["AUTHENTIK-1", "AUTHENTIK-37"]
+    assert [item["position"] for item in output["items"]] == [None, None]
+    # The page metadata stays the appliance's: only the derived position is withheld.
+    assert output["pages"]["total"] == 4
+    assert output["wafRulesSkipped"] == 0
+
+
+async def test_list_filtered_ipv6_reports_a_null_position(router: Any) -> None:
+    """#97: the same filtered-list contract holds on the IPv6 rule base."""
+    router.get(IPV6_COLLECTION).mock(
+        return_value=httpx.Response(
+            200,
+            json=page([ipv6_rule(name="ALLOW-V6-A"), ipv6_rule(name="ALLOW-V6-B")]),
+        )
+    )
+
+    result = await call(
+        make_server(),
+        "firewall_rule_list",
+        {"nameNotEquals": "blocked"},
+        family="ipv6",
+    )
+
+    assert result.is_error is False
+    output = result.structured_content
+    assert [item["position"] for item in output["items"]] == [None, None]
+    assert output["wafRulesSkipped"] == 0
+
+
+async def test_filtered_list_keeps_counting_the_skipped_waf_rules(router: Any) -> None:
+    router.get(IPV4_COLLECTION).mock(
+        return_value=httpx.Response(
+            200,
+            json=page(
+                [
+                    ipv4_rule(name="waf-rule", ruleType="waf", wafRule={"name": "waf"}),
+                    ipv4_rule(name="AUTHENTIK-1"),
+                ]
+            ),
+        )
+    )
+
+    result = await call(make_server(), "firewall_rule_list", {"nameContains": "AUTHENTIK"})
+
+    assert result.is_error is False
+    output = result.structured_content
+    assert [item["name"] for item in output["items"]] == ["AUTHENTIK-1"]
+    assert output["items"][0]["position"] is None
+    assert output["wafRulesSkipped"] == 1
+
+
+async def test_unfiltered_pagination_numbers_globally_across_pages(router: Any) -> None:
+    """#97: the unfiltered position stays global, so page 2 continues page 1's numbering."""
+    router.get(IPV4_COLLECTION).mock(
+        side_effect=[
+            httpx.Response(200, json=page([ipv4_rule(), ipv4_rule(name="second-rule")])),
+            httpx.Response(
+                200, json=page([ipv4_rule(name="third-rule"), ipv4_rule(name="fourth-rule")])
+            ),
+        ]
+    )
+    server = make_server()
+
+    first = await call(server, "firewall_rule_list", {"page": 1, "pageSize": 2})
+    second = await call(server, "firewall_rule_list", {"page": 2, "pageSize": 2})
+
+    assert first.is_error is False
+    assert second.is_error is False
+    assert [item["position"] for item in first.structured_content["items"]] == [1, 2]
+    assert [item["position"] for item in second.structured_content["items"]] == [3, 4]
 
 
 async def test_list_preserves_a_missing_pages_object(router: Any) -> None:
@@ -733,7 +828,11 @@ async def test_delete_ipv4_contract(router: Any) -> None:
     assert request.method == "DELETE"
     assert "content-type" not in request.headers
     assert request.content == b""
-    assert result.structured_content == {"deleted": True, "idOrName": "allow-lan-to-wan"}
+    assert result.structured_content == {
+        "deleted": True,
+        "idOrName": "allow-lan-to-wan",
+        "confirmation": "accepted",
+    }
 
 
 async def test_delete_ipv6_contract(router: Any) -> None:
@@ -794,6 +893,7 @@ async def test_move_ipv4_contract(router: Any) -> None:
         "name": "allow-lan-to-wan",
         "position": "after",
         "referenceItem": {"name": "allow-dns"},
+        "confirmation": "accepted",
     }
 
 
@@ -972,6 +1072,508 @@ async def test_clone_requires_a_position(router: Any) -> None:
 
     assert result.is_error is True
     assert router.calls == []
+
+
+# -- Opt-in security posture projection (#93) ------------------------------------------
+
+#: A complete appliance security posture, in the contract's wire names.
+SECURITY_FEATURES = {
+    "applicationBasedQosPolicy": False,
+    "applicationPolicy": {"name": "default-application"},
+    "blockQuicProtocol": False,
+    "decryptHTTPSWebProxyMode": True,
+    "ipsPolicy": {"name": "lan-protection"},
+    "scanFtp": False,
+    "scanHttpAndDecryptedHttps": True,
+    "scanWithNdrActiveThreatIntelligence": False,
+    "webCategoryBasedQosPolicy": False,
+    "webPolicy": {"name": "default-web"},
+    "webProxy": True,
+    "zeroDayProtection": True,
+}
+
+USER_AUTHENTICATION = {
+    "usersOrGroups": {"userGroups": [{"name": "employees"}]},
+    "excludeUsersFromAccounting": False,
+    "webAuthenticationForUnknownUsers": False,
+}
+
+EXCLUSIONS_IPV4 = {
+    "sourceZones": {"zones": [{"name": "lan"}]},
+    "destinationNetworks": {"ipv4Groups": [{"name": "wan-subnets"}]},
+    "servicesOrGroups": {"services": [{"name": "http"}]},
+}
+
+#: The members a default read must keep returning: exactly the 0.9.1 projection of a rule.
+DEFAULT_RULE_KEYS = {
+    "action",
+    "createdAt",
+    "description",
+    "destinationNetworks",
+    "destinationZones",
+    "enabled",
+    "id",
+    "ipFamily",
+    "logTraffic",
+    "name",
+    "position",
+    "ruleType",
+    "schedule",
+    "servicesOrGroups",
+    "sourceNetworks",
+    "sourceZones",
+    "updatedAt",
+}
+
+
+def security_posture(**overrides: Any) -> dict[str, Any]:
+    """The three opt-in members, merged over the IPv4 defaults."""
+    posture: dict[str, Any] = {
+        "securityFeatures": SECURITY_FEATURES,
+        "userAuthentication": USER_AUTHENTICATION,
+        "exclusions": EXCLUSIONS_IPV4,
+    }
+    posture.update(overrides)
+    return posture
+
+
+async def test_get_ipv4_includes_the_security_posture(router: Any) -> None:
+    route = router.get(IPV4_ITEM).mock(
+        return_value=httpx.Response(200, json=ipv4_rule(**security_posture()))
+    )
+
+    result = await call(
+        make_server(),
+        "firewall_rule_get",
+        {"idOrName": "allow-lan-to-wan", "include": ["security_features"]},
+    )
+
+    assert result.is_error is False
+    # The projection is a read option only: it is never sent to the appliance.
+    assert dict(route.calls.last.request.url.params) == {}
+    output = result.structured_content
+    assert output["securityFeatures"]["ipsPolicy"] == {"name": "lan-protection"}
+    assert output["securityFeatures"]["webPolicy"] == {"name": "default-web"}
+    assert output["securityFeatures"]["decryptHTTPSWebProxyMode"] is True
+    assert output["securityFeatures"]["scanFtp"] is False
+    assert output["userAuthentication"]["usersOrGroups"] == {
+        "userGroups": [{"name": "employees"}],
+    }
+    assert output["exclusions"]["sourceZones"]["zones"] == [{"name": "lan"}]
+    assert output["exclusions"]["destinationNetworks"]["ipv4Groups"] == [{"name": "wan-subnets"}]
+    assert output["exclusions"]["servicesOrGroups"]["services"] == [{"name": "http"}]
+
+
+async def test_get_ipv6_includes_the_security_posture(router: Any) -> None:
+    router.get(IPV6_ITEM).mock(
+        return_value=httpx.Response(
+            200,
+            json=ipv6_rule(
+                **security_posture(
+                    securityFeatures={
+                        key: value for key, value in SECURITY_FEATURES.items() if key != "scanFtp"
+                    },
+                    exclusions={
+                        "destinationNetworks": {"ipv6Groups": [{"name": "WAN-IPV6"}]},
+                    },
+                )
+            ),
+        )
+    )
+
+    result = await call(
+        make_server(),
+        "firewall_rule_get",
+        {"idOrName": "allow-lan-to-wan-v6", "include": ["security_features"]},
+        family="ipv6",
+    )
+
+    assert result.is_error is False
+    output = result.structured_content
+    assert output["securityFeatures"]["ipsPolicy"] == {"name": "lan-protection"}
+    # The IPv6 contract has no scanFtp, so the member is absent rather than false.
+    assert "scanFtp" not in output["securityFeatures"]
+    assert output["exclusions"]["destinationNetworks"]["ipv6Groups"] == [{"name": "WAN-IPV6"}]
+    assert "ipv4Groups" not in output["exclusions"]["destinationNetworks"]
+
+
+async def test_get_default_projection_omits_the_security_posture(router: Any) -> None:
+    router.get(IPV4_ITEM).mock(
+        return_value=httpx.Response(200, json=ipv4_rule(**security_posture()))
+    )
+
+    result = await call(make_server(), "firewall_rule_get", {"idOrName": "allow-lan-to-wan"})
+
+    assert result.is_error is False
+    output = result.structured_content
+    # Byte-identical to 0.9.1: the security members are parsed but not projected.
+    assert set(output) == DEFAULT_RULE_KEYS
+    assert "securityFeatures" not in output
+    assert "userAuthentication" not in output
+    assert "exclusions" not in output
+    # The text block is the same JSON, so the keys are absent there too.
+    assert "securityFeatures" not in result.content[0].text
+
+
+async def test_list_includes_the_security_posture_per_rule(router: Any) -> None:
+    route = router.get(IPV4_COLLECTION).mock(
+        return_value=httpx.Response(
+            200, json=page([ipv4_rule(**security_posture()), ipv4_rule(name="second-rule")])
+        )
+    )
+
+    result = await call(
+        make_server(),
+        "firewall_rule_list",
+        {"include": ["security_features"]},
+    )
+
+    assert result.is_error is False
+    # A read option is not a contract query parameter.
+    assert "include" not in query_of(route)
+    items = result.structured_content["items"]
+    assert items[0]["securityFeatures"]["zeroDayProtection"] is True
+    assert items[0]["userAuthentication"]["usersOrGroups"]["userGroups"] == [{"name": "employees"}]
+    assert items[0]["exclusions"]["servicesOrGroups"]["services"] == [{"name": "http"}]
+    # The one-bit summary of the posture follows the opt-in: true here, and the rule
+    # without a posture gets an explicit false rather than a null.
+    assert items[0]["requiresAuthentication"] is True
+    assert items[1]["requiresAuthentication"] is False
+    # A rule whose payload omits the posture keeps the compact shape.
+    assert set(items[1]) == DEFAULT_RULE_KEYS | {"requiresAuthentication"}
+
+
+async def test_list_default_projection_omits_the_security_posture(router: Any) -> None:
+    router.get(IPV4_COLLECTION).mock(
+        return_value=httpx.Response(200, json=page([ipv4_rule(**security_posture())]))
+    )
+
+    result = await call(make_server(), "firewall_rule_list", {"page": 1})
+
+    assert result.is_error is False
+    item = result.structured_content["items"][0]
+    assert set(item) == DEFAULT_RULE_KEYS
+
+
+async def test_security_posture_round_trips_from_write_to_read(router: Any) -> None:
+    """The verification use case: write the posture, then read it back and compare."""
+    payload = ipv4_rule(**security_posture())
+    patch_route = router.patch(IPV4_ITEM).mock(return_value=httpx.Response(200, json=payload))
+    router.get(IPV4_ITEM).mock(return_value=httpx.Response(200, json=payload))
+    server = make_server()
+
+    written = await call(
+        server,
+        "firewall_rule_update",
+        {
+            "idOrName": "allow-lan-to-wan",
+            **security_posture(),
+        },
+    )
+
+    assert written.is_error is False
+    body = body_of(patch_route)
+    # The update sends the posture unchanged; a read does not accept it as an option.
+    assert body["securityFeatures"]["ipsPolicy"] == {"name": "lan-protection"}
+    assert body["userAuthentication"]["usersOrGroups"] == {"userGroups": [{"name": "employees"}]}
+    assert "include" not in body
+
+    read_back = await call(
+        server,
+        "firewall_rule_get",
+        {"idOrName": "allow-lan-to-wan", "include": ["security_features"]},
+    )
+
+    assert read_back.is_error is False
+    output = read_back.structured_content
+    assert output["securityFeatures"]["ipsPolicy"] == body["securityFeatures"]["ipsPolicy"]
+    assert (
+        output["securityFeatures"]["zeroDayProtection"]
+        == body["securityFeatures"]["zeroDayProtection"]
+    )
+    assert output["userAuthentication"]["webAuthenticationForUnknownUsers"] is False
+    assert (
+        output["exclusions"]["destinationNetworks"]["ipv4Groups"]
+        == body["exclusions"]["destinationNetworks"]["ipv4Groups"]
+    )
+
+
+async def test_security_projection_tolerates_an_absent_or_partial_payload(router: Any) -> None:
+    router.get(IPV4_ITEM).mock(
+        return_value=httpx.Response(
+            200,
+            json=ipv4_rule(
+                securityFeatures={"ipsPolicy": {"name": "lan-protection"}},
+                userAuthentication={"usersOrGroups": {"any": True}},
+            ),
+        )
+    )
+
+    result = await call(
+        make_server(),
+        "firewall_rule_get",
+        {"idOrName": "allow-lan-to-wan", "include": ["security_features"]},
+    )
+
+    assert result.is_error is False
+    output = result.structured_content
+    # Only the members the appliance returned are echoed: a missing flag is not "off".
+    assert output["securityFeatures"] == {"ipsPolicy": {"name": "lan-protection"}}
+    assert output["userAuthentication"]["usersOrGroups"] == {"any": True}
+    # The payload carried no exclusions, so the member is absent, never "no exclusions".
+    assert "exclusions" not in output
+
+
+async def test_include_rejects_an_unknown_member_before_any_request(router: Any) -> None:
+    result = await call(
+        make_server(),
+        "firewall_rule_get",
+        {"idOrName": "allow-lan-to-wan", "include": ["secrets"]},
+    )
+
+    assert result.is_error is True
+    assert router.calls == []
+
+
+# -- Summary view (#98) ----------------------------------------------------------------
+
+#: The exact members the summary projection may publish. ``position`` is always present
+#: (``null`` when it cannot be derived); every other member is absent when the appliance
+#: did not return it.
+SUMMARY_RULE_KEYS = {
+    "id",
+    "name",
+    "position",
+    "ipFamily",
+    "enabled",
+    "action",
+    "logTraffic",
+    "schedule",
+    "sourceZones",
+    "destinationZones",
+    "sourceNetworks",
+    "destinationNetworks",
+    "servicesOrGroups",
+    "requiresAuthentication",
+}
+
+
+async def test_summary_returns_exactly_the_triage_members(router: Any) -> None:
+    route = router.get(IPV4_COLLECTION).mock(
+        return_value=httpx.Response(
+            200,
+            json=page([ipv4_rule(userAuthentication=USER_AUTHENTICATION)]),
+        )
+    )
+
+    result = await call(make_server(), "firewall_rule_list", {"view": "summary"})
+
+    assert result.is_error is False
+    # The view is a tool-side selector: it is never sent to the appliance.
+    assert "view" not in query_of(route)
+    assert "include" not in query_of(route)
+    item = result.structured_content["items"][0]
+    assert set(item) == SUMMARY_RULE_KEYS
+    # The identity and the applied state a triage scan reasons about.
+    assert item["id"] == UUID
+    assert item["name"] == "allow-lan-to-wan"
+    assert item["position"] == 1
+    assert item["ipFamily"] == "ipv4"
+    assert item["enabled"] is False
+    assert item["action"] == "accept"
+    assert item["logTraffic"] is True
+    # The match references keep the full projection's bounded shapes.
+    assert item["sourceZones"] == {"any": False, "zones": [{"name": "lan"}]}
+    assert item["destinationZones"] == {"any": True, "zones": []}
+    assert item["sourceNetworks"]["ipv4Addresses"] == [{"name": "LAN-10.0.0.0/8"}]
+    assert item["destinationNetworks"]["any"] is True
+    assert item["destinationNetworks"]["ipv4Addresses"] == []
+    assert item["servicesOrGroups"]["services"] == [{"name": "HTTP"}]
+    assert item["schedule"] == {"name": "All The Time"}
+    # The posture is reduced to its one bit, never the object.
+    assert item["requiresAuthentication"] is True
+    for omitted in (
+        "description",
+        "createdAt",
+        "updatedAt",
+        "securityFeatures",
+        "userAuthentication",
+        "exclusions",
+        "ruleType",
+    ):
+        assert omitted not in item
+
+
+async def test_summary_is_materially_smaller_and_carries_no_null_noise(router: Any) -> None:
+    posture = security_posture()
+    router.get(IPV4_COLLECTION).mock(
+        return_value=httpx.Response(
+            200,
+            json=page(
+                [
+                    ipv4_rule(**posture),
+                    ipv4_rule(name="second-rule", **posture),
+                ]
+            ),
+        )
+    )
+    server = make_server()
+
+    full = await call(server, "firewall_rule_list", {"include": ["security_features"]})
+    summary = await call(server, "firewall_rule_list", {"view": "summary"})
+
+    assert full.is_error is False
+    assert summary.is_error is False
+    full_bytes = len(json.dumps(full.structured_content))
+    summary_bytes = len(json.dumps(summary.structured_content))
+    assert summary_bytes < full_bytes * 0.6, (summary_bytes, full_bytes)
+    # Every optional member is either present with a value or absent: no null noise.
+    assert "null" not in json.dumps(summary.structured_content["items"])
+
+
+async def test_summary_reports_user_authentication_as_a_bit(router: Any) -> None:
+    router.get(IPV4_COLLECTION).mock(
+        return_value=httpx.Response(
+            200,
+            json=page(
+                [
+                    ipv4_rule(),
+                    ipv4_rule(
+                        name="second-rule",
+                        userAuthentication={"usersOrGroups": {"any": True}},
+                    ),
+                ]
+            ),
+        )
+    )
+
+    result = await call(make_server(), "firewall_rule_list", {"view": "summary"})
+
+    assert result.is_error is False
+    items = result.structured_content["items"]
+    assert [item["requiresAuthentication"] for item in items] == [False, True]
+    # The presence is published, never the object.
+    assert all("userAuthentication" not in item for item in items)
+
+
+async def test_summary_covers_the_ipv6_family(router: Any) -> None:
+    router.get(IPV6_COLLECTION).mock(return_value=httpx.Response(200, json=page([ipv6_rule()])))
+
+    result = await call(make_server(), "firewall_rule_list", {"view": "summary"}, family="ipv6")
+
+    assert result.is_error is False
+    item = result.structured_content["items"][0]
+    assert set(item) == SUMMARY_RULE_KEYS
+    assert item["ipFamily"] == "ipv6"
+    assert item["sourceNetworks"]["ipv6Addresses"] == [{"name": "2001:db8::/32"}]
+    assert item["destinationNetworks"]["ipv6Groups"] == [{"name": "WAN-IPV6"}]
+    assert "ipv4Addresses" not in item["sourceNetworks"]
+    assert item["requiresAuthentication"] is False
+
+
+async def test_summary_identifiers_are_enough_to_read_one_rule(router: Any) -> None:
+    router.get(IPV4_COLLECTION).mock(return_value=httpx.Response(200, json=page([ipv4_rule()])))
+    router.get(f"{IPV4_COLLECTION}/{UUID}").mock(return_value=httpx.Response(200, json=ipv4_rule()))
+    server = make_server()
+
+    summary = await call(server, "firewall_rule_list", {"view": "summary"})
+    item = summary.structured_content["items"][0]
+
+    read_back = await call(server, "firewall_rule_get", {"idOrName": item["id"]})
+
+    assert read_back.is_error is False
+    assert read_back.structured_content["name"] == item["name"]
+
+
+async def test_summary_of_a_filtered_list_reports_a_null_position(router: Any) -> None:
+    router.get(IPV4_COLLECTION).mock(
+        return_value=httpx.Response(
+            200, json=page([ipv4_rule(name="AUTHENTIK-1"), ipv4_rule(name="AUTHENTIK-37")])
+        )
+    )
+
+    result = await call(
+        make_server(),
+        "firewall_rule_list",
+        {"view": "summary", "nameContains": "AUTHENTIK"},
+    )
+
+    assert result.is_error is False
+    items = result.structured_content["items"]
+    # The key is present so "not derivable" is distinct from "not returned"; it is null.
+    assert all("position" in item and item["position"] is None for item in items)
+
+
+async def test_summary_preserves_pagination_and_the_waf_count(router: Any) -> None:
+    router.get(IPV4_COLLECTION).mock(
+        return_value=httpx.Response(
+            200,
+            json=page(
+                [
+                    ipv4_rule(name="waf-rule", ruleType="waf", wafRule={"name": "waf"}),
+                    ipv4_rule(),
+                    ipv4_rule(name="second-rule"),
+                ],
+                current=2,
+                size=2,
+                maxSize=100,
+                total=6,
+            ),
+        )
+    )
+
+    result = await call(
+        make_server(),
+        "firewall_rule_list",
+        {"view": "summary", "page": 2, "pageSize": 2, "pageTotal": True},
+    )
+
+    assert result.is_error is False
+    output = result.structured_content
+    assert [item["position"] for item in output["items"]] == [4, 5]
+    assert output["pages"]["current"] == 2
+    assert output["pages"]["total"] == 6
+    assert output["wafRulesSkipped"] == 1
+
+
+async def test_summary_rejects_include_before_any_request(router: Any) -> None:
+    result = await call(
+        make_server(),
+        "firewall_rule_list",
+        {"view": "summary", "include": ["security_features"]},
+    )
+
+    assert result.is_error is True
+    assert "include requires view=full" in result.content[0].text
+    assert router.calls == []
+
+
+async def test_view_full_is_the_default_projection(router: Any) -> None:
+    router.get(IPV4_COLLECTION).mock(
+        return_value=httpx.Response(200, json=page([ipv4_rule(**security_posture())]))
+    )
+    server = make_server()
+
+    default = await call(server, "firewall_rule_list", {})
+    explicit = await call(server, "firewall_rule_list", {"view": "full"})
+
+    assert default.is_error is False
+    assert explicit.is_error is False
+    assert default.structured_content == explicit.structured_content
+    # The default projection is byte-identical to 0.9.1: no summary-only member leaks in.
+    assert set(default.structured_content["items"][0]) == DEFAULT_RULE_KEYS
+
+
+async def test_summary_trims_the_text_block_too(router: Any) -> None:
+    router.get(IPV4_COLLECTION).mock(return_value=httpx.Response(200, json=page([ipv4_rule()])))
+
+    result = await call(make_server(), "firewall_rule_list", {"view": "summary"})
+
+    assert result.is_error is False
+    text = result.content[0].text
+    assert "description" not in text
+    assert "createdAt" not in text
+    assert "requiresAuthentication" in text
 
 
 # -- Registry, annotations and schemas -------------------------------------------------
@@ -1279,6 +1881,29 @@ def test_output_position_is_null_unless_the_list_derives_it() -> None:
     assert FirewallRuleOutput.model_validate(ipv6_rule()).position is None
 
 
+def test_output_summary_omits_unset_members_but_keeps_position() -> None:
+    """#98: the summary serializer trims null noise; a null position still means something."""
+    summary = FirewallRuleSummary(name="allow-lan-to-wan", ipFamily="ipv4")
+
+    assert summary.model_dump(by_alias=True, mode="json") == {
+        "name": "allow-lan-to-wan",
+        "ipFamily": "ipv4",
+        "position": None,
+    }
+
+
+def test_list_input_view_defaults_to_full_and_rejects_include_with_summary() -> None:
+    assert ListFirewallRulesInput(ip_family="ipv4").view == "full"
+    assert ListFirewallRulesInput(ip_family="ipv4", view="summary").include == []
+
+    with pytest.raises(ValidationError, match="include requires view=full"):
+        ListFirewallRulesInput(
+            ip_family="ipv4",
+            view="summary",
+            include=["security_features"],
+        )
+
+
 def test_list_output_preserves_the_pages_metadata() -> None:
     output = ListFirewallRulesOutput(
         items=[],
@@ -1309,11 +1934,15 @@ def _wire_names(model: type[BaseModel]) -> set[str]:
 
     ``ip_family`` is the MCP-only family selector: the adapter strips it before the body
     is sent, so it is not a wire member and the contract comparison excludes it.
+    ``include`` is the MCP-only projection selector of the two read tools: it chooses
+    whether the security posture is projected and is never sent to the appliance, so it is
+    excluded for the same reason. ``view`` is the list tool's MCP-only output selector and
+    is never sent either.
     """
     return {
         field.serialization_alias or name
         for name, field in model.model_fields.items()
-        if name != "ip_family"
+        if name not in {"include", "view", "ip_family"}
     }
 
 

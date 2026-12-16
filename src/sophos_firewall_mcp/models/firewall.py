@@ -23,10 +23,16 @@ Contract decisions encoded here:
   enabled by relying on the schema default.
 * ``position`` is required on create and identifies the insertion point; ``after`` and
   ``before`` need a ``referenceItem`` anchor.
-* The API returns no evaluation ``position`` on a rule object. The output
-  projection carries one anyway: the list tools derive it from the page offset and the
-  item's index in the returned page, and a single-object read or write reports ``null``
-  instead of inventing a value.
+* The API returns no evaluation ``position`` on a rule object. The output projection
+  carries one anyway: an unfiltered list derives it from the page offset and the item's
+  index in the returned page, and a filtered list (``nameContains``/``nameNotEquals``),
+  a single-object read or a write reports ``null`` instead of inventing a value. A
+  filtered list numbers the rules in the filtered sequence, which is not their
+  evaluation order, so publishing that number as ``position`` would be a lie.
+* ``firewall_rule_list`` takes an output ``view``: the default ``full`` projection, or
+  ``summary`` for a bounded triage projection of each rule. The summary is an output
+  selector only; it is never sent to the appliance and it is mutually exclusive with
+  the opt-in security posture (``include``).
 * ``move`` identifies the rule by **name** only (the operation says "must be identified by
   name"), unlike the ``idOrName`` path parameters of get/update/delete.
 * PATCH bodies are partial: the update models default every field to ``None`` and the
@@ -38,7 +44,7 @@ Contract decisions encoded here:
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal, Self, Union
+from typing import Annotated, Any, Literal, Self, Union
 
 from pydantic import (
     AfterValidator,
@@ -46,7 +52,9 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     field_serializer,
+    model_serializer,
     model_validator,
 )
 
@@ -56,6 +64,7 @@ from sophos_firewall_mcp.models.common import (
     ObjectName,
     ObjectNameOrId,
     ObjectRef,
+    MutationResultMixin,
     OutputModel,
     validate_object_name,
     validate_object_name_or_id,
@@ -75,16 +84,20 @@ __all__ = [
     "ExclusionZones",
     "ExclusionsIpv4",
     "ExclusionsIpv6",
+    "ExclusionsOutput",
     "FirewallAction",
     "FirewallRuleOutput",
+    "FirewallRuleSummary",
     "GetFirewallRuleInput",
     "HeartbeatEndpoint",
+    "IncludeOption",
     "Ipv4NetworkMatchOutput",
     "Ipv4Networks",
     "Ipv6NetworkMatchOutput",
     "Ipv6Networks",
     "ListFirewallRulesInput",
     "ListFirewallRulesOutput",
+    "ListFirewallRuleSummariesOutput",
     "MoveFirewallRuleInput",
     "MoveFirewallRuleOutput",
     "ObjectNameOrId",
@@ -94,6 +107,7 @@ __all__ = [
     "RulePosition",
     "SecurityFeaturesIpv4",
     "SecurityFeaturesIpv6",
+    "SecurityFeaturesOutput",
     "SelectedUsers",
     "ServiceMatchOutput",
     "Services",
@@ -103,6 +117,8 @@ __all__ = [
     "UpdateFirewallRuleIpv4Input",
     "UpdateFirewallRuleIpv6Input",
     "UserAuthentication",
+    "UserAuthenticationOutput",
+    "UsersOrGroupsOutput",
     "ZoneMatch",
     "ZoneMatchOutput",
     "ZoneName",
@@ -147,6 +163,11 @@ RulePosition = Literal["after", "before", "bottom", "top"]
 
 #: The documented firewall actions.
 FirewallAction = Literal["accept", "drop", "reject"]
+
+#: An optional output member a read may request. The security posture (security features,
+#: user authentication and exclusions) is opt-in: it is parsed from every payload but
+#: projected only when the caller asks for it, so the default catalog stays compact.
+IncludeOption = Literal["security_features"]
 
 #: The API's full 64-value DSCP marking enum (``qos.dscpMarking``).
 DscpMarking = Literal[
@@ -1001,6 +1022,16 @@ class ListFirewallRulesInput(_ClosedModel):
     ``page_size`` defaults to 10: a firewall rule is a large object (the tested
     appliance's 48-rule base is ~70 KB of JSON), so a default call must stay small and the
     caller raises the page size explicitly when it wants a bigger page.
+
+    ``include`` is opt-in: the security posture (``securityFeatures``,
+    ``userAuthentication`` and ``exclusions``) is projected per rule only when it names
+    ``"security_features"``, so the default response stays the compact 0.9.1 shape.
+
+    ``view`` selects how much of each rule is projected: ``full`` (the default) is the
+    complete bounded rule, ``summary`` is the bounded triage projection (identity,
+    position, flags and match references). The security posture belongs to the full view
+    only, so ``include`` together with ``view="summary"`` is rejected before any request
+    instead of silently dropping the requested members.
     """
 
     ip_family: IpFamily
@@ -1043,6 +1074,25 @@ class ListFirewallRulesInput(_ClosedModel):
         validation_alias=AliasChoices("name_not_equals", "nameNotEquals"),
         serialization_alias="nameNotEquals",
     )
+    include: list[IncludeOption] = Field(
+        default_factory=list,
+        description=(
+            "Optional output members to add per rule. 'security_features' adds "
+            "securityFeatures, userAuthentication and exclusions (security posture). Omit "
+            "for the compact projection: null/absent means 'not returned', never 'disabled'."
+        ),
+    )
+    view: Literal["full", "summary"] = Field(
+        default="full",
+        description=(
+            "Output projection per rule. 'full' (default) returns the complete bounded rule; "
+            "'summary' returns only the triage members (id, name, position, ipFamily, "
+            "enabled, action, logTraffic, the zone/network/service references, schedule and "
+            "requiresAuthentication) and is much smaller for scanning a rule base. Summary "
+            "is for triage: read the rule before mutating or cloning it. include is "
+            "rejected with summary."
+        ),
+    )
 
     @model_validator(mode="after")
     def _check_name_filters(self) -> Self:
@@ -1050,16 +1100,34 @@ class ListFirewallRulesInput(_ClosedModel):
             raise ValueError(
                 "name_contains and name_not_equals are mutually exclusive; set at most one"
             )
+        if self.view == "summary" and self.include:
+            raise ValueError(
+                "include requires view=full: the security posture is not part of the "
+                "summary projection"
+            )
         return self
 
 
 class GetFirewallRuleInput(_ClosedModel):
-    """Read one firewall rule by id or name (``getFirewallRuleIpv4/Ipv6``)."""
+    """Read one firewall rule by id or name (``getFirewallRuleIpv4/Ipv6``).
+
+    ``include`` is opt-in: the security posture (``securityFeatures``,
+    ``userAuthentication`` and ``exclusions``) is projected only when it names
+    ``"security_features"``, so the default response stays the compact 0.9.1 shape.
+    """
 
     ip_family: IpFamily
     id_or_name: ObjectNameOrId = Field(
         validation_alias=AliasChoices("id_or_name", "idOrName"),
         serialization_alias="idOrName",
+    )
+    include: list[IncludeOption] = Field(
+        default_factory=list,
+        description=(
+            "Optional output members to add. 'security_features' adds securityFeatures, "
+            "userAuthentication and exclusions (security posture). Omit for the compact "
+            "projection: null/absent means 'not returned', never 'disabled'."
+        ),
     )
 
 
@@ -1174,6 +1242,98 @@ class ServiceMatchOutput(_WireModel):
     serviceGroups: list[ObjectRef] = Field(default_factory=list)
 
 
+#: The security-posture projections below are opt-in: the adapter parses them from every
+#: payload but nulls them out unless the request's ``include`` names
+#: ``"security_features"``. They follow the same bounded-projection conventions as the
+#: match outputs; ``None`` means "not returned", never "disabled". The flags and policy
+#: references are ``None`` rather than ``False`` when the payload omits them, so a partial
+#: payload is never read as a deliberate "off".
+
+
+class _OptInWireModel(_WireModel):
+    """Base for the opt-in security-posture projections.
+
+    The sections are absent as a whole unless the caller asked for them, so an
+    unset member inside them is noise: the appliance did not return it. A member that is
+    ``None``, or an empty selection list, is therefore omitted from the JSON instead of
+    published as ``null``/``[]``. A ``False`` flag is kept: it is a real "off", not a
+    missing value.
+    """
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_members(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        return {
+            key: value
+            for key, value in data.items()
+            if value is not None and not (isinstance(value, list) and not value)
+        }
+
+
+class SecurityFeaturesOutput(_OptInWireModel):
+    """A rule's security-feature flags and policy references.
+
+    One projection serves both IP families: the IPv6 contract has no ``scanFtp``, so the
+    member is ``None`` on an IPv6 rule rather than absent from the shape. A family union
+    would publish a second, near-identical schema for no disambiguating member, so the
+    projection is deliberately family-neutral.
+    """
+
+    applicationBasedQosPolicy: bool | None = None
+    applicationPolicy: ObjectRef | None = None
+    blockQuicProtocol: bool | None = None
+    decryptHTTPSWebProxyMode: bool | None = None
+    ipsPolicy: ObjectRef | None = None
+    scanFtp: bool | None = None
+    scanHttpAndDecryptedHttps: bool | None = None
+    scanWithNdrActiveThreatIntelligence: bool | None = None
+    webCategoryBasedQosPolicy: bool | None = None
+    webPolicy: ObjectRef | None = None
+    webProxy: bool | None = None
+    zeroDayProtection: bool | None = None
+
+
+class UsersOrGroupsOutput(_OptInWireModel):
+    """The ``usersOrGroups`` selection: ``any`` plus the selected user references.
+
+    ``any`` is ``true`` for the any-user selection and ``false`` (with the lists filled)
+    for an explicit selection. ``None`` means the payload did not carry the member.
+    """
+
+    any: bool | None = None
+    users: list[ObjectRef] = Field(default_factory=list)
+    userGroups: list[ObjectRef] = Field(default_factory=list)
+
+
+class UserAuthenticationOutput(_OptInWireModel):
+    """A rule's user-authentication settings.
+
+    A present ``usersOrGroups`` (either the any-user selection or an explicit one) means
+    the rule is conditional on who the traffic comes from, which is why it makes the rule
+    indeterminate for a flow the analysis cannot attribute to a user.
+    """
+
+    usersOrGroups: UsersOrGroupsOutput | None = None
+    excludeUsersFromAccounting: bool | None = None
+    webAuthenticationForUnknownUsers: bool | None = None
+
+
+class ExclusionsOutput(_OptInWireModel):
+    """A rule's exclusions: traffic that matches the rule but is excluded from it.
+
+    The members keep the rule's own match projections, so an exclusion reads exactly like
+    the criterion it narrows, and the network members are the same IPv4/IPv6 family union
+    the rule's own networks use. An exclusion is always an explicit selection, so the
+    projected ``any`` is ``false`` and never the appliance's "all" keyword.
+    """
+
+    sourceZones: ZoneMatchOutput | None = None
+    destinationZones: ZoneMatchOutput | None = None
+    sourceNetworks: Ipv4NetworkMatchOutput | Ipv6NetworkMatchOutput | None = None
+    destinationNetworks: Ipv4NetworkMatchOutput | Ipv6NetworkMatchOutput | None = None
+    servicesOrGroups: ServiceMatchOutput | None = None
+
+
 class FirewallRuleOutputBase(_WireModel):
     """The bounded projection every firewall-rule tool returns.
 
@@ -1182,12 +1342,26 @@ class FirewallRuleOutputBase(_WireModel):
     ``enabled`` is ``None`` only when the appliance omitted the field it declares
     required; the normal path always returns the applied state.
 
-    ``position`` is the rule's 1-based evaluation position in the rule base. The
-    contract does not return it on a single-object read or write, so ``get``, ``create``,
-    ``update``, ``set_enabled`` and ``clone`` report ``null``; only the list tools can
-    derive it, from the page offset and the item's index in the returned page. It is
-    therefore never invented for a single object: ``null`` means "not derivable here",
-    not "first rule".
+    ``position`` is the rule's 1-based evaluation position in the rule base. The contract
+    does not return it on a single-object read or write, so ``get``, ``create``,
+    ``update``, ``set_enabled`` and ``clone`` report ``null``; only an unfiltered list can
+    derive it, from the page offset and the item's index in the returned page. A filtered
+    list numbers the rules in the filtered sequence, which is not their evaluation order,
+    so it also reports ``null``. ``null`` therefore means "not derivable here", never
+    "first rule" and never a page-relative rank.
+
+    ``securityFeatures``, ``userAuthentication`` and ``exclusions`` carry the rule's
+    security posture and are **opt-in**: the adapter parses them from every payload but
+    reports them only when the read requested ``include: ["security_features"]``. They are
+    ``None`` on a default read, which means "not returned", never "disabled": a client
+    that does not ask keeps exactly the compact projection it had before the option
+    existed. They are also ``None`` when the appliance omits the member.
+
+    ``requiresAuthentication`` is the one-bit view of ``userAuthentication``: it is
+    ``true`` when the rule carries a user-authentication selection and ``false`` when the
+    payload omits one. Like the posture it belongs to, it is only set when the read
+    requested ``include: ["security_features"]`` (the summary view sets it too); on a
+    default read it is omitted, so the 0.9.1 payload is unchanged.
     """
 
     id: str | None = None
@@ -1197,9 +1371,10 @@ class FirewallRuleOutputBase(_WireModel):
         default=None,
         ge=1,
         description=(
-            "1-based evaluation position in the rule base. The list tools derive it from "
-            "the page offset and the item's index in the returned page; a single-object "
-            "read or write returns null because the API does not return it."
+            "1-based evaluation position in the rule base. Only an unfiltered list can "
+            "derive it, from the page offset and the item's index in the returned page; a "
+            "filtered list, a single-object read or a write returns null because the "
+            "position is not derivable there (null never means 'first rule')."
         ),
     )
     enabled: bool | None = None
@@ -1210,11 +1385,40 @@ class FirewallRuleOutputBase(_WireModel):
     sourceZones: ZoneMatchOutput | None = None
     destinationZones: ZoneMatchOutput | None = None
     servicesOrGroups: ServiceMatchOutput | None = None
+    securityFeatures: SecurityFeaturesOutput | None = Field(
+        default=None,
+        description=(
+            "Security posture: only when include names 'security_features'. Null means not "
+            "returned, never disabled."
+        ),
+    )
+    userAuthentication: UserAuthenticationOutput | None = Field(
+        default=None,
+        description=(
+            "User-authentication settings: only when include names 'security_features'. "
+            "Null means not returned."
+        ),
+    )
+    exclusions: ExclusionsOutput | None = Field(
+        default=None,
+        description=(
+            "Traffic the rule excludes: only when include names 'security_features'. Null "
+            "means not returned."
+        ),
+    )
+    requiresAuthentication: bool | None = Field(
+        default=None,
+        description=(
+            "True when the rule carries a user-authentication selection. Only when include "
+            "names 'security_features' (or in the list summary view); absent means not "
+            "returned, never 'no authentication'."
+        ),
+    )
     createdAt: datetime | None = None
     updatedAt: datetime | None = None
 
 
-class FirewallRuleOutput(FirewallRuleOutputBase):
+class FirewallRuleOutput(MutationResultMixin, FirewallRuleOutputBase):
     """A firewall rule of either IP family, projected for MCP output.
 
     ``ipFamily`` is the family the rule was read from, so one merged tool can return both
@@ -1228,6 +1432,38 @@ class FirewallRuleOutput(FirewallRuleOutputBase):
     sourceNetworks: Ipv4NetworkMatchOutput | Ipv6NetworkMatchOutput | None = None
     destinationNetworks: Ipv4NetworkMatchOutput | Ipv6NetworkMatchOutput | None = None
 
+    @model_serializer(mode="wrap")
+    def _omit_absent_members(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Drop the unset opt-in members and the unset ``confirmation`` disposition.
+
+        The tool runtime serializes a result without ``exclude_none`` (mcp 2.3.0), so a
+        ``None`` member would reach the client as an explicit ``null`` key.
+
+        * The three security members and the derived ``requiresAuthentication`` bit are a
+          read option: a default read must return exactly the keys it returned before the
+          option existed, so an absent posture is omitted rather than published as null.
+          ``None`` therefore means "not returned here", never "disabled".
+        * ``confirmation`` is mutation-only: an unset disposition (every read, every
+          ``normal`` mutation) is omitted so the payload is unchanged.
+
+        This serializer lives on the concrete rule model rather than on
+        :class:`FirewallRuleOutputBase` because it has to combine both rules: the
+        :class:`~sophos_firewall_mcp.models.common.MutationResultMixin` first in the MRO
+        carries a serializer for ``confirmation`` alone, and a model declares only one
+        wrap serializer.
+        """
+        data: dict[str, Any] = handler(self)
+        for member in (
+            "confirmation",
+            "securityFeatures",
+            "userAuthentication",
+            "exclusions",
+            "requiresAuthentication",
+        ):
+            if data.get(member) is None:
+                data.pop(member, None)
+        return data
+
 
 class ListFirewallRulesOutput(ListPage[FirewallRuleOutput]):
     """One page of firewall rules plus the number of WAF rules that were skipped.
@@ -1240,14 +1476,106 @@ class ListFirewallRulesOutput(ListPage[FirewallRuleOutput]):
     wafRulesSkipped: int = Field(default=0, ge=0)
 
 
-class DeleteFirewallRuleOutput(_WireModel):
+class FirewallRuleSummary(_WireModel):
+    """The bounded triage projection of one firewall rule (``view="summary"``).
+
+    It carries only what a caller needs to reason about order and coverage before reading
+    the few rules that matter: the identity (``id``, ``name``), the derived position, the
+    applied state and logging flag, and the match references (zones, networks, services
+    and schedule). ``description``, the timestamps, the security posture and the full
+    ``userAuthentication`` object are deliberately absent; ``requiresAuthentication``
+    keeps the one bit of the posture a triage scan needs.
+
+    ``position`` follows the full projection's contract: it is the 1-based evaluation
+    position on an unfiltered list and ``null`` on a filtered list, where the returned
+    order is the filtered sequence rather than the rule base's order. It is always
+    published so a caller can tell "not derivable here" from a rule that was never read.
+
+    A member the appliance did not return is omitted rather than published as ``null``:
+    the summary exists to be small, and ``null`` would be noise for every optional member
+    of a partial payload.
+    """
+
+    id: str | None = None
+    name: str
+    position: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "1-based evaluation position in the rule base, or null when it is not "
+            "derivable: a filtered list, where the returned order is the filtered "
+            "sequence, never yields a position."
+        ),
+    )
+    ipFamily: Literal["ipv4", "ipv6"]
+    enabled: bool | None = None
+    action: FirewallAction | None = None
+    logTraffic: bool | None = None
+    schedule: ObjectRef | None = None
+    sourceZones: ZoneMatchOutput | None = None
+    destinationZones: ZoneMatchOutput | None = None
+    sourceNetworks: Ipv4NetworkMatchOutput | Ipv6NetworkMatchOutput | None = None
+    destinationNetworks: Ipv4NetworkMatchOutput | Ipv6NetworkMatchOutput | None = None
+    servicesOrGroups: ServiceMatchOutput | None = None
+    requiresAuthentication: bool | None = Field(
+        default=None,
+        description=(
+            "True when the rule carries a user-authentication selection, false when the "
+            "payload omits one. Only the presence is published, never the object."
+        ),
+    )
+
+    @classmethod
+    def from_rule(cls, rule: FirewallRuleOutput) -> FirewallRuleSummary:
+        """Build the triage projection from a projected full rule."""
+        return cls(
+            id=rule.id,
+            name=rule.name,
+            position=rule.position,
+            ipFamily=rule.ipFamily,
+            enabled=rule.enabled,
+            action=rule.action,
+            logTraffic=rule.logTraffic,
+            schedule=rule.schedule,
+            sourceZones=rule.sourceZones,
+            destinationZones=rule.destinationZones,
+            sourceNetworks=rule.sourceNetworks,
+            destinationNetworks=rule.destinationNetworks,
+            servicesOrGroups=rule.servicesOrGroups,
+            requiresAuthentication=rule.requiresAuthentication,
+        )
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_members(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Drop every ``None`` member except ``position``, whose null carries meaning."""
+        data: dict[str, Any] = handler(self)
+        return {key: value for key, value in data.items() if key == "position" or value is not None}
+
+
+class ListFirewallRuleSummariesOutput(ListFirewallRulesOutput):
+    """One page of firewall rules in the summary projection (``view="summary"``).
+
+    It is the same page envelope as :class:`ListFirewallRulesOutput` -- ``items``,
+    ``pages`` and ``wafRulesSkipped`` keep their shape and the error semantics are
+    unchanged -- with the items narrowed to :class:`FirewallRuleSummary`. The tool
+    publishes the full page as its output schema: a summary is a strict subset of the full
+    projection (plus the ``requiresAuthentication`` bit the full projection already
+    declares), so a client that validates the summary against the published schema still
+    succeeds. ``None`` is never published, which is what makes the view materially
+    smaller than the full page.
+    """
+
+    items: list[FirewallRuleSummary]  # type: ignore[assignment]
+
+
+class DeleteFirewallRuleOutput(MutationResultMixin, _WireModel):
     """The result of deleting one firewall rule."""
 
     deleted: bool
     idOrName: str
 
 
-class MoveFirewallRuleOutput(_WireModel):
+class MoveFirewallRuleOutput(MutationResultMixin, _WireModel):
     """The result of moving one firewall rule."""
 
     moved: bool = True

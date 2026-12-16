@@ -42,7 +42,12 @@ from pydantic import (
     model_validator,
 )
 
-from sophos_firewall_mcp.models.common import ListPage, OutputModel, validate_object_name
+from sophos_firewall_mcp.models.common import (
+    ListPage,
+    MutationResultMixin,
+    OutputModel,
+    validate_object_name,
+)
 from sophos_firewall_mcp.models.objects import serialize_epoch_sentinel
 
 __all__ = [
@@ -633,7 +638,7 @@ class NetworkUserVpnAccessOutput(_Output):
     ipsecVpnStaticIpv4Address: str | None = None  # noqa: N815
 
 
-class NetworkUserOutput(_Output):
+class NetworkUserOutput(MutationResultMixin, _Output):
     """One network-user account, without any credential material.
 
     The epoch "never" sentinel is published as ``null`` (L6); see
@@ -662,7 +667,7 @@ class NetworkUserOutput(_Output):
     updatedAt: datetime | None = None  # noqa: N815
 
 
-class NetworkUserDeleteOutput(_Output):
+class NetworkUserDeleteOutput(MutationResultMixin, _Output):
     """Result of ``deleteNetworkUser``."""
 
     deleted: bool = Field(
@@ -699,7 +704,7 @@ class LiveUserSessionOutput(_Output):
     duration: int = Field(description="Session duration reported by the appliance.")
 
 
-class LiveUserDisconnectOutput(_Output):
+class LiveUserDisconnectOutput(MutationResultMixin, _Output):
     """Result of ``disconnectLiveUser``."""
 
     disconnected: bool = Field(description="True when the appliance disconnected the session.")

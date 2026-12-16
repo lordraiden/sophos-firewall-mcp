@@ -5,6 +5,117 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-16
+
+**Minor release: the read path can verify a rule's security posture, the connectivity audit
+refuses verdicts it cannot prove, and every mutation leaves a redacted audit record.** No tool is
+renamed or removed and the default surface stays at **112 tools** (74 read-only / 38 mutations:
+24 high-risk and 14 normal); one opt-in read-only domain adds 14 tools only when selected. Seven
+issues are covered: #92, #93, #94, #95, #96, #97 and #98. The catalog grows by **30,895 bytes**
+(494,055 → **524,950**: input 193,660 / output 270,051 / descriptions 40,218 / envelope 21,021),
+and the output-schema bound in `tests/test_catalog_size.py` moves from 260,000 to 275,000 for the
+270,051 bytes measured. The suite is 1652 passed, 100 skipped.
+
+### Added
+
+- **#93 — opt-in security posture (`include: ["security_features"]`) on `firewall_rule_get` and
+  `firewall_rule_list`.** When requested, each returned rule carries `securityFeatures` (IPS, web,
+  application, TLS-decryption, zero-day, email and QoS policies and flags), `userAuthentication`
+  and `exclusions`; `firewall_rule_list` also reports the one-bit `requiresAuthentication`. The
+  projection is output-only and family-neutral (the IPv4 and IPv6 models expose the same fields),
+  and `include` is a tool-side selector that is never sent to the appliance. Without `include` the
+  payload and its keys are unchanged (the default read is byte-identical to 0.9.1); an absent
+  member means "not returned", never "disabled". Write tools do not take `include`:
+  `firewall_rule_create`/`_update` accept the posture members as write inputs and an `include`
+  argument on them is rejected as unknown.
+- **#98 — `view: "full" | "summary"` on `firewall_rule_list`.** `full` is the default. `summary`
+  returns a bounded triage projection per rule — `id`, `name`, `position`, `ipFamily`, `enabled`,
+  `action`, `logTraffic`, `schedule`, `sourceZones`, `destinationZones`, `sourceNetworks`,
+  `destinationNetworks`, `servicesOrGroups` and the one-bit `requiresAuthentication` — omitting
+  `description`, timestamps, the security posture and the full `userAuthentication` object, and
+  omitting unset members instead of publishing `null`. `pages` and `wafRulesSkipped` keep their
+  shape and the page envelope is unchanged. `include` together with `view: "summary"` is rejected
+  before any request (`include requires view=full`). The published `outputSchema` stays the full
+  page shape, because a summary is a strict subset of the full projection (see Known limitations).
+- **#94 (Security) — JSONL mutation audit record and a `confirmation` result field.** Every
+  mutation call that reaches the handler writes one redacted JSONL record to `stderr` through the dedicated
+  `sophos_firewall_mcp.audit` logger: `ts`, `tool`, `ip_family`, `target`, `risk`, `confirmation`,
+  `http_status`, `ambiguous`, `duration_ms`, `outcome`. The record is built from a fixed allowlist:
+  the API key, request and response bodies, the elicitation message, descriptions, passwords and
+  any other free text are never copied into it. Declined, cancelled and refused gate decisions are
+  recorded (`outcome: "refused"`), as are failed and ambiguous writes. An `auto` bypass logs one
+  `WARNING` naming the tool, action and target, and the gated result carries
+  `confirmation: "auto-bypassed"`. `confirmation` is published as an optional property on 42 tool
+  output schemas (the 18 gated mutation models and the shared read/normal models they inherit from)
+  but is stamped only on gated results; it is omitted when unset, so reads and normal mutations
+  keep their exact JSON. Calls the MCP SDK rejects before the handler runs (argument validation, a
+  missing back channel, a rejected multi-round resume state) are not recorded (see Known
+  limitations).
+- **#95 — opt-in read-only `management` domain (14 tools).** Selected by name via
+  `SOPHOS_TOOL_DOMAINS` (accepted identifier `management`); unset, or any selection without it,
+  publishes exactly the six default domains and 112 tools. The 14 read-only tools cover 20 audited
+  management-plane GET operations (local-service ACL exception rules, API and support access,
+  administrator inventory and access profiles/permissions, login protection and MFA, security and
+  pattern updates, log destinations, DoS protection), recorded in the curated coverage. Secrets
+  stay out by construction: no API key, password, TOTP hash or passcode window is declared, and the
+  administrator projection drops email addresses and the policy/VPN blocks; tests assert it.
+  Resources, surface text and server instructions describe the actual selection truthfully (a
+  seven-domain process reads "All 7 domains ... 126 tools (88 read-only, 38 mutations)"; a
+  management-only process reads "1 of the 7 domains ... 14 of the 126 catalog tools"). Catalog:
+  management-only 14 tools **29,132 bytes**; all seven 126 tools **553,979 bytes**.
+
+### Changed
+
+- **#92 — `explain_connectivity` no longer asserts a verdict it cannot prove (behaviour change).**
+  A firewall rule is decisive only when its schedule is absent or `All The Time`, it requires no
+  user authentication (including `webAuthenticationForUnknownUsers`), and it carries no
+  exclusions. A rule with a non-"All The Time" schedule, a user-authentication selection or
+  exclusions is an indeterminate candidate that preempts later rules, so the verdict becomes
+  `not-verifiable` where 0.9.1 reported `allowed` or `denied`. The response gains
+  `notVerifiableReasons` (`schedule`, `user-authentication`, `exclusions`, `sd-wan`, `unknown-zone`,
+  `unresolved-objects`, `enabled`; deduplicated, in that order). When SD-WAN routes are configured
+  the response discloses it with the `sd-wan` reason and a note instead of guessing a match,
+  because SD-WAN policy and link selectors are not evaluated. `audit_firewall_rules` does not
+  request the security posture and its findings are unchanged.
+- **Catalog growth.** The default catalog adds the #93 posture fields, the #94 `confirmation`
+  property and the #98 `view` input and `requiresAuthentication` output: **+30,895 bytes**
+  (494,055 → 524,950). The output schemas grow by 27,136 bytes (242,915 → 270,051), input by 2,030
+  (191,630 → 193,660), descriptions by 1,729 (38,489 → 40,218); the envelope is unchanged. The
+  output-schema bound moves 260,000 → 275,000 (270,051 measured).
+
+### Fixed
+
+- **#97 — a filtered `firewall_rule_list` reports `position: null`.** With
+  `name_contains`/`name_not_equals` the API returns the filtered sequence, not the rule base's
+  evaluation order, so every item now returns `position: null` instead of a page-relative rank
+  that could be mistaken for the global position. An unfiltered list keeps
+  `(page − 1) × page_size + index + 1` on both families; a single-object read or write also
+  reports `null`. `null` always means "not derivable here", never "first rule".
+
+### Security
+
+- **#96 — read-only mode is enforced in the transport.** With `SOPHOS_READ_ONLY_MODE=true` the
+  REST client now refuses every `POST`, `PATCH` and `DELETE` before the URL or request is built,
+  raising `SophosReadOnlyError`; registration still does not publish mutation tools, and a client
+  constructed outside the registry can no longer write. The withdrawn claim that the lab API key
+  was read-only is corrected in the live workflow (which now forces `SOPHOS_READ_ONLY_MODE=true`),
+  the live conftest comment and the curated API coverage prose.
+
+### Known limitations
+
+- **SDK-rejected mutation calls are not audited.** A call the MCP SDK rejects before the handler
+  runs — a schema-invalid argument, a transport with no back channel, or a rejected multi-round
+  resume state — produces no audit record. The gate's own fail-closed decision and every
+  declined/cancelled/refused decision are recorded (`outcome: "refused"`).
+- **`firewall_rule_list`'s `outputSchema` stays the full page shape.** With `view: "summary"` the
+  result is a strict subset of the full projection, so it validates against the published schema,
+  but the schema itself is not narrowed to the summary fields.
+- **`explain_connectivity` does not evaluate SD-WAN.** When SD-WAN routes exist it reports the
+  `sd-wan` reason and a note; it does not decide whether an SD-WAN path would take the flow.
+- **An `auto` bypass is weaker than a confirmation.** It is recorded in the audit log and the
+  result (`confirmation: "auto-bypassed"`) and logged as one `WARNING`, but the client was not
+  asked; the approval must come from the surrounding workflow.
+
 ## [0.9.1] - 2026-12-13
 
 **Patch release: a host whose MCP client does not implement elicitation can run the high-risk

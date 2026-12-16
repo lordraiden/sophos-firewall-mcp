@@ -12,6 +12,9 @@ the tools the way the wire does, and prints the four-way split:
 ```bash
 UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py
 UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py --json
+# one domain selection, validated by the same rules as SOPHOS_TOOL_DOMAINS:
+UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py --domains management
+UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py --domains firewall,nat,objects,users,network,audit,management
 ```
 
 The total is the raw JSON-RPC `tools/list` response line over STDIO, including the
@@ -42,6 +45,52 @@ Measured on the commit that introduced the trim, against its parent:
 
 The output schemas were 60.0% of the payload and are now 49.2%. The tool count (112) and
 every tool name are unchanged.
+
+## The opt-in management domain
+
+`management` is opt-in and read-only, so an unset `SOPHOS_TOOL_DOMAINS` publishes exactly the default
+surface measured above. Selecting it adds 14 tools that read the appliance's management plane
+(local-service ACL exception rules, API and support access, administrators and access profiles,
+login protection and MFA, security and pattern updates, log destinations, DoS protection).
+
+The table below is reproducible with the checked-in script. `--domains` normalises the
+selection through `validate_tool_domains` before building the server, so it measures exactly
+what `SOPHOS_TOOL_DOMAINS` would publish; omitting the option keeps the default surface:
+
+```bash
+UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py --domains management
+UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py --domains firewall,nat,objects,users,network,audit,management
+# add --json to either command for machine-readable output
+```
+
+Final 0.10.0 measurements on the release commit (reproducible with the commands above; `--json`
+prints the same numbers):
+
+| Surface | Tools | Input | Output | Descriptions | Envelope | Total wire line |
+|---|---:|---:|---:|---:|---:|---:|
+| Default (unset setting) | 112 | 193,660 | 270,051 | 40,218 | 21,021 | 524,950 |
+| `management` only | 14 | 4,429 | 16,789 | 5,369 | 2,545 | 29,132 |
+| Default + `management` (all seven) | 126 | 198,089 | 286,840 | 45,587 | 23,463 | 553,979 |
+
+**Delta against 0.9.1.** The default catalog grows by **30,895 bytes (+6.3%)**: 494,055 → 524,950.
+By component: input 191,630 → 193,660 (+2,030), output 242,915 → 270,051 (+27,136), descriptions
+38,489 → 40,218 (+1,729), envelope 21,021 → 21,021 (0). The growth is the deliberate 0.10.0 schema
+additions: #93 (`include` and the posture fields), #94 (`confirmation` on the shared output models),
+#98 (`view` and `requiresAuthentication`). Adding `management` on top of the 0.10.0 default costs
+**29,029 bytes (+5.5%)** (524,950 → 553,979; the earlier branch measurement of the same seven-domain
+selection was 523,084, so it grew by the same 30,895 bytes as the default). A management-only
+deployment loads **29,132 bytes** (about 7k tokens) instead of 524,950 (about 131k tokens).
+
+**Output-schema cap.** `tests/test_catalog_size.py` bounds the output-schema slice separately
+because it is the largest component and the trim's main target. The bound moved from **260,000 to
+275,000 bytes** in 0.10.0 for the deliberate #93/#94/#98 additions; the measured output slice is
+**270,051 bytes**, leaving 4,949 bytes of headroom. The total budget stays at
+`MEASURED_CATALOG_BYTES = 493,965` with a 10% growth limit (538,461 bytes); 524,950 bytes is within
+it.
+
+The before/after table above is the historical comparison measured on the commit that introduced the
+output-schema trim (0.8.0); the 0.9.1 catalog was 494,055 bytes after its +36-byte description
+change.
 
 ## What the trim removes
 
@@ -120,5 +169,7 @@ The catalog is static for the process lifetime, so a client should:
 3. Use `SOPHOS_READ_ONLY_MODE=true` to publish 74 tools instead of 112 when the deployment
    only inspects.
 4. Use `SOPHOS_TOOL_DOMAINS` to publish only the domains the deployment needs.
+   `SOPHOS_TOOL_DOMAINS=management` publishes the 14 read-only management tools (29,132 bytes);
+   `SOPHOS_TOOL_DOMAINS=firewall,nat` publishes 14 tools.
 5. Read `sophos://conventions` and the analysis prompts instead of loading the whole
    catalog when the client only needs the calling convention or a workflow.

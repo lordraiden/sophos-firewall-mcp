@@ -471,6 +471,40 @@ def test_every_high_risk_handler_confirms_before_any_adapter_call() -> None:
         assert source.index("require_confirmation(") < source.index(".from_context("), name
 
 
+# -- The audit instrumentation is part of the registered surface (issue #94) -----------
+
+
+def test_every_mutation_handler_is_audited() -> None:
+    """Every registered mutation is wrapped, and no read tool is.
+
+    The wrapper is installed by ``register_tool`` after the SDK built the tool, so this
+    pins the registration path rather than the wrapper itself: a mutation registered
+    another way would silently lose its audit record.
+    """
+    server = make_server()
+    tools = {tool.name: tool for tool in server._tool_manager.list_tools()}
+    audited = {name: tool for name, tool in tools.items() if hasattr(tool.fn, "__mcp_audited__")}
+
+    assert set(audited) == set(EXPECTED_RISK)
+    for name, tool in audited.items():
+        assert tool.fn.__mcp_audited__ == name
+    # The domain function stays what the decorator returns, so it is still callable in
+    # tests and its source is what ``inspect`` reports.
+    assert not hasattr(tools["firewall_rule_list"].fn, "__mcp_audited__")
+
+
+def test_every_high_risk_output_publishes_the_confirmation_field() -> None:
+    """A gated tool whose result cannot report the disposition cannot show an auto bypass."""
+    server = make_server()
+
+    for name in sorted(HIGH_RISK_TOOLS):
+        tool = _registered_tool(server, name)
+        assert tool is not None, name
+        schema = tool.fn_metadata.output_schema
+        assert schema is not None, name
+        assert "confirmation" in schema["properties"], name
+
+
 # -- End to end: a high-risk tool that is not a delete ---------------------------------
 
 

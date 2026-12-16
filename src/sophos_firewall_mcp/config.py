@@ -12,10 +12,11 @@ Security rules enforced here:
 * ``SOPHOS_HOST`` is a bare hostname or IP address -- no scheme, user information, port, path,
   query or fragment -- so the base URL cannot be pointed at another origin;
 * the base URL is HTTPS by construction;
-* ``SOPHOS_TOOL_DOMAINS`` is a closed allowlist: an unknown identifier, an empty entry, a
-  repeated identifier or a selection whose dependencies are missing is rejected instead of
-  being silently dropped, because a typo that quietly narrows the surface publishes a server
-  the operator did not ask for;
+* ``SOPHOS_TOOL_DOMAINS`` is a closed allowlist of six default domains plus the opt-in
+  ``management`` domain: an unknown identifier, an empty entry, a repeated identifier or a
+  selection whose dependencies are missing is rejected instead of being silently dropped,
+  because a typo that quietly narrows the surface publishes a server the operator did not ask
+  for;
 * no legacy XML-era setting is read: the only recognised variables are the thirteen listed above.
 """
 
@@ -41,8 +42,11 @@ from pydantic import (
 )
 
 __all__ = [
+    "ALL_TOOL_DOMAINS",
     "ConfirmationMode",
+    "DEFAULT_TOOL_DOMAINS",
     "DOMAIN_DEPENDENCIES",
+    "OPT_IN_TOOL_DOMAINS",
     "TOOL_DOMAINS",
     "ConfigurationError",
     "Settings",
@@ -94,13 +98,34 @@ MAX_INVOCATION_RATE_PER_MINUTE = 6000
 #: Upper bound for ``SOPHOS_INVOCATION_BURST``.
 MAX_INVOCATION_BURST = 1000
 
-#: Stable domain identifiers for ``SOPHOS_TOOL_DOMAINS``, in canonical registration order.
+#: The six default domain identifiers, in canonical registration order.
 #:
 #: One identifier per domain family of the registration architecture, so each one maps to exactly
 #: one ``register_<domain>_tools`` function: selecting a domain selects the tools that function
 #: registers and nothing else. The order is the order the complete default surface registers in,
 #: which is why a selection is normalised to it instead of keeping the operator's order.
+#:
+#: An unset ``SOPHOS_TOOL_DOMAINS`` publishes exactly these six domains, so an existing
+#: installation keeps the same 112-tool surface it had before the opt-in domain existed.
 TOOL_DOMAINS: tuple[str, ...] = ("firewall", "nat", "objects", "users", "network", "audit")
+
+#: Alias of :data:`TOOL_DOMAINS`, naming what an unset setting publishes.
+DEFAULT_TOOL_DOMAINS: tuple[str, ...] = TOOL_DOMAINS
+
+#: Domains ``SOPHOS_TOOL_DOMAINS`` accepts but never publishes unless selected explicitly.
+#:
+#: ``management`` is the read-only management-plane domain (local service ACL exception
+#: rules, API access, support access, administrators and access profiles, login security and
+#: MFA, security and pattern updates, log destinations, DoS protection). It is opt-in so the
+#: default context budget and the published tool count do not change for existing
+#: deployments; a deployment that needs the posture tools selects it by name.
+OPT_IN_TOOL_DOMAINS: tuple[str, ...] = ("management",)
+
+#: Every identifier ``SOPHOS_TOOL_DOMAINS`` accepts, in canonical order.
+#:
+#: The six default domains first, then the opt-in domains, so a selection is normalised to
+#: one deterministic order regardless of how the operator wrote it.
+ALL_TOOL_DOMAINS: tuple[str, ...] = DEFAULT_TOOL_DOMAINS + OPT_IN_TOOL_DOMAINS
 
 #: Domains whose tools need another domain's *registered tools*, not merely its adapters.
 #:
@@ -206,7 +231,7 @@ def validate_tool_domains(domains: Iterable[str]) -> tuple[str, ...]:
         domains: Domain identifiers, in any order.
 
     Returns:
-        The same identifiers, in :data:`TOOL_DOMAINS` order, so registration order is
+        The same identifiers, in :data:`ALL_TOOL_DOMAINS` order, so registration order is
         deterministic and independent of how the operator wrote the list.
 
     Raises:
@@ -217,15 +242,15 @@ def validate_tool_domains(domains: Iterable[str]) -> tuple[str, ...]:
     if not selected:
         raise ConfigurationError(
             f"{_ENV_TOOL_DOMAINS} must name at least one domain; accepted domains are "
-            f"{', '.join(TOOL_DOMAINS)}"
+            f"{', '.join(ALL_TOOL_DOMAINS)}"
         )
-    unknown = [name for name in selected if name not in TOOL_DOMAINS]
+    unknown = [name for name in selected if name not in ALL_TOOL_DOMAINS]
     if unknown:
         raise ConfigurationError(
             f"{_ENV_TOOL_DOMAINS} contains unknown domain(s): {', '.join(unknown)}; "
-            f"accepted domains are {', '.join(TOOL_DOMAINS)}"
+            f"accepted domains are {', '.join(ALL_TOOL_DOMAINS)}"
         )
-    repeated = [name for name in TOOL_DOMAINS if selected.count(name) > 1]
+    repeated = [name for name in ALL_TOOL_DOMAINS if selected.count(name) > 1]
     if repeated:
         raise ConfigurationError(
             f"{_ENV_TOOL_DOMAINS} lists domain(s) more than once: {', '.join(repeated)}; "
@@ -235,7 +260,7 @@ def validate_tool_domains(domains: Iterable[str]) -> tuple[str, ...]:
     chosen = frozenset(selected)
     missing = {
         name: sorted(DOMAIN_DEPENDENCIES[name] - chosen)
-        for name in TOOL_DOMAINS
+        for name in ALL_TOOL_DOMAINS
         if name in chosen and DOMAIN_DEPENDENCIES.get(name, frozenset()) - chosen
     }
     if missing:
@@ -245,9 +270,9 @@ def validate_tool_domains(domains: Iterable[str]) -> tuple[str, ...]:
         raise ConfigurationError(
             f"{_ENV_TOOL_DOMAINS} selects a domain whose dependencies are missing: {details}. "
             "Add the missing domains or drop the domain that needs them; for example "
-            f"{','.join(TOOL_DOMAINS)}"
+            f"{','.join(ALL_TOOL_DOMAINS)}"
         )
-    return tuple(name for name in TOOL_DOMAINS if name in chosen)
+    return tuple(name for name in ALL_TOOL_DOMAINS if name in chosen)
 
 
 def _parse_tool_domains(raw: str) -> tuple[str, ...]:
@@ -261,7 +286,8 @@ def _parse_tool_domains(raw: str) -> tuple[str, ...]:
     if raw.strip() == "":
         raise ConfigurationError(
             f"{_ENV_TOOL_DOMAINS} is set but empty; list at least one domain "
-            f"({', '.join(TOOL_DOMAINS)}) or remove the setting to register every domain"
+            f"({', '.join(ALL_TOOL_DOMAINS)}) or remove the setting to register the six "
+            "default domains"
         )
     names: list[str] = []
     for position, entry in enumerate(raw.split(","), start=1):
@@ -269,7 +295,7 @@ def _parse_tool_domains(raw: str) -> tuple[str, ...]:
         if name == "":
             raise ConfigurationError(
                 f"{_ENV_TOOL_DOMAINS} has an empty entry at position {position}; use a "
-                f"comma-separated list such as {','.join(TOOL_DOMAINS)}"
+                f"comma-separated list such as {','.join(ALL_TOOL_DOMAINS)}"
             )
         names.append(name)
     return validate_tool_domains(names)

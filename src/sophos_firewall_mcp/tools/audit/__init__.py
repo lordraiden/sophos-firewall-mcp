@@ -35,15 +35,23 @@ The domain projections are the only evidence these tools have, and the audit rep
 gaps instead of guessing:
 
 * A **rule** projection carries zones, networks, services, action, ``enabled``, logging and
-  schedule. It does not carry user authentication or exclusions, so a ``shadowed`` finding
-  is a candidate for review, not a proof; the limitation is stated in the output notes.
+  schedule, and can also carry the opt-in security posture (user authentication and
+  exclusions). ``explain_connectivity`` requests it: a rule whose schedule is not
+  "All The Time", that selects users, or that carries exclusions is reported as
+  ``not-verifiable`` instead of decisive, and ``notVerifiableReasons`` names the missing
+  evidence. ``audit_firewall_rules`` keeps the compact projection, so a ``shadowed``
+  finding stays a candidate for review rather than a proof; both limitations are stated in
+  the output notes.
 * **Address- and service-object membership is not resolved** by ``explain_connectivity``:
   a rule whose network or service criteria reference objects is reported as
   ``not-verifiable`` for that criterion instead of being assumed to match or not match.
 * An **FQDN endpoint** cannot be resolved without DNS, and the API has no name
   resolution operation, so such a flow is reported as ``not-verifiable``.
 * **Routing** is evaluated over the configured static unicast routes and gateways; the
-  contract exposes no live routing table, so dynamic routing is not evaluated.
+  contract exposes no live routing table, so dynamic routing is not evaluated. SD-WAN
+  policy and its link selectors are not evaluated either: when SD-WAN routes are
+  configured the output discloses that (``sd-wan`` in ``notVerifiableReasons``, a note and
+  a missing-evidence sentence) instead of guessing a match.
 * ``explain_connectivity`` is **configuration analysis**, not a packet test: the API
   has no ping, traceroute, packet capture or flow-simulation endpoint. The output says so
   (``method="config-analysis"``).
@@ -164,14 +172,21 @@ def register_audit_tools(server: MCPServer[AppContext], *, read_only: bool) -> N
             "interfaces and zones, matching firewall rules in evaluation order with the first "
             "decisive rule, matching NAT rules with their linkedFirewallRule, the routing "
             "decision (local, static route, default route or no route) and a verdict of allowed, "
-            "denied, no-matching-rule or not-verifiable. method is always config-analysis: this "
+            "denied, no-matching-rule or not-verifiable. notVerifiableReasons lists why a verdict "
+            "could not be proven: schedule, user-authentication, exclusions, sd-wan, "
+            "unknown-zone, unresolved-objects or enabled. A rule is decisive only if its "
+            "schedule is absent or 'All The Time', it requires no user authentication and it "
+            "carries no exclusions: any of those constraints makes it an indeterminate "
+            "candidate, never a verdict. method is always config-analysis: this "
             "is NOT a packet test, and the REST API exposes no ping, traceroute, packet "
             "capture or live flow simulation. An IP is resolved to the local interface and zone "
             "that contain it; a non-local destination is routed over the configured static "
             "unicast routes and gateways (no live routing table exists). Rules whose network or "
             "service criteria reference objects are reported as not verifiable because "
-            "address- and service-object membership is not resolved here; an FQDN endpoint "
-            "cannot be resolved without DNS. Truncation is explicit. Read-only. "
+            "address- and service-object membership is not resolved here; SD-WAN policy and its "
+            "link selectors are not evaluated either, and configured SD-WAN routes are "
+            "disclosed; an FQDN endpoint cannot be resolved without DNS. Truncation is "
+            "explicit. Read-only. "
             f"Reads up to {MAX_PAGES_TOTAL} pages; expect a few seconds on a small "
             "configuration and up to a minute on a large one. Progress is reported once per "
             "page when the client supplies a progress token."

@@ -13,7 +13,7 @@ nothing here changes what a tool reports.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, TypeVar
@@ -23,13 +23,18 @@ from pydantic import BaseModel, ValidationError
 
 from sophos_firewall_mcp.models.audit import AddressFamily, IpFamily, ObjectType, ScanReport
 from sophos_firewall_mcp.models.common import ListPage, ObjectRef
-from sophos_firewall_mcp.models.firewall import FirewallRuleOutput, ListFirewallRulesInput
+from sophos_firewall_mcp.models.firewall import (
+    FirewallRuleOutput,
+    IncludeOption,
+    ListFirewallRulesInput,
+)
 from sophos_firewall_mcp.models.nat import NatRuleListInput, NatRuleOutput, NatRuleTranslationOutput
 from sophos_firewall_mcp.models.network import (
     FilteredPageInput,
     GatewayIpv4,
     GatewayIpv6,
     NetworkInterface,
+    SdwanRoute,
     UnicastRouteIpv4,
     UnicastRouteIpv6,
     Zone,
@@ -56,6 +61,8 @@ from sophos_firewall_mcp.tools.network import (
     GATEWAYS_IPV4_PATH,
     GATEWAYS_IPV6_PATH,
     INTERFACES_PATH,
+    _SDWAN_ROUTES_IPV4,
+    _SDWAN_ROUTES_IPV6,
     UNICAST_ROUTES_IPV4_PATH,
     UNICAST_ROUTES_IPV6_PATH,
     ZONES_PATH,
@@ -302,14 +309,30 @@ class _ScanMixin(DomainAdapter):
 
     # -- Reads through the owning adapters ---------------------------------------------
 
-    async def _rules(self, family: IpFamily, budget: _Budget) -> list[RuleOutput]:
-        """Read one family's firewall rule base in evaluation order."""
+    async def _rules(
+        self,
+        family: IpFamily,
+        budget: _Budget,
+        *,
+        include: Sequence[IncludeOption] = (),
+    ) -> list[RuleOutput]:
+        """Read one family's firewall rule base in evaluation order.
+
+        ``include`` requests the opt-in security posture (schedule, userAuthentication,
+        exclusions) for every scanned rule. Only ``explain_connectivity`` asks for it: the
+        audit and object-usage scans keep the compact projection they have always used, so
+        their behaviour is unchanged.
+        """
         adapter = FirewallRuleAdapter(self.context)
 
         async def fetch(page: int) -> ListPage[FirewallRuleOutput]:
             return await adapter.list_rules(
                 ListFirewallRulesInput(
-                    ip_family=family, page=page, page_size=PAGE_SIZE, page_total=True
+                    ip_family=family,
+                    page=page,
+                    page_size=PAGE_SIZE,
+                    page_total=True,
+                    include=list(include),
                 )
             )
 
@@ -411,6 +434,26 @@ class _ScanMixin(DomainAdapter):
             )
             collected.extend(routes_ipv6)
         return collected
+
+    async def _sdwan_routes(self, family: IpFamily, budget: _Budget) -> list[SdwanRoute]:
+        """Read one family's SD-WAN routes (``getAllSdwanRoutesIpv4/Ipv6``).
+
+        The scan exists so a workflow can *disclose* that SD-WAN policy is not evaluated:
+        it never selects a route or invents a match. It runs only when a remote
+        destination has already been routed, and it is the last collection read, so a
+        budget cut costs the disclosure rather than the rule scan.
+        """
+        adapter = NetworkAdapter(self.context)
+        path = _SDWAN_ROUTES_IPV4 if family == "ipv4" else _SDWAN_ROUTES_IPV6
+        label = f"sdwan-routes-{family}"
+
+        async def fetch(page: int) -> ListPage[SdwanRoute]:
+            payload = await adapter.page(
+                path, FilteredPageInput(page=page, page_size=PAGE_SIZE, page_total=True)
+            )
+            return _validated_page(payload, ListPage[SdwanRoute], f"{family} SD-WAN routes")
+
+        return await self._walk(label, budget, fetch)
 
     async def _addresses(
         self, families: tuple[AddressFamily, ...], budget: _Budget

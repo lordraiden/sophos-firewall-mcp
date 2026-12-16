@@ -32,7 +32,10 @@ from mcp import Client
 from sophos_firewall_mcp.config import Settings
 from sophos_firewall_mcp.server import create_server
 
-#: The lab key is read-only; a live run must never be able to register a mutation tool.
+#: The lab key is NOT read-only: it was observed to be write-capable on 16 November 2026
+#: (docs/live-evidence/api-write-capability-2026-11-16.md). A live run must never be able to
+#: register a mutation tool, so the suite forces SOPHOS_READ_ONLY_MODE=true instead of relying
+#: on the credential.
 #: 0.7.0 publishes 112 tools, of which 38 are mutations, so the read-only surface is 74.
 EXPECTED_LIVE_TOOL_COUNT = 74
 
@@ -51,10 +54,11 @@ live = pytest.mark.skipif(
 def live_settings() -> Settings:
     """Settings from the environment, forced into read-only mode.
 
-    ``read_only_mode=True`` is not configurable here: the lab key is read-only and the
-    suite must not be able to register a mutation tool even if the environment says
-    otherwise. ``Settings.from_env`` resolves the key source (env or file) and validates
-    the rest exactly as the server does at startup.
+    ``read_only_mode=True`` is not configurable here: the lab key is not read-only (it was
+    observed to be write-capable), so read-only mode is forced rather than inferred from the
+    credential, and the suite must not be able to register a mutation tool even if the
+    environment says otherwise. ``Settings.from_env`` resolves the key source (env or file)
+    and validates the rest exactly as the server does at startup.
     """
     return Settings.from_env().model_copy(update={"read_only_mode": True})
 
