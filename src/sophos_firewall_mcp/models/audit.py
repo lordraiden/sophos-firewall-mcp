@@ -45,6 +45,7 @@ __all__ = [
     "MAX_REFERENCES",
     "MAX_RULES_REPORTED",
     "MAX_TEXT",
+    "NOT_VERIFIABLE_REASONS",
     "AddressFamily",
     "AuditCheck",
     "AuditFinding",
@@ -61,6 +62,7 @@ __all__ = [
     "InterfaceMatch",
     "IpFamily",
     "NatEvaluation",
+    "NotVerifiableReason",
     "ObjectReference",
     "ObjectType",
     "RoutingDecision",
@@ -122,6 +124,29 @@ ObjectType = Literal["address", "address-group", "service", "service-group"]
 
 #: The connectivity verdicts the tool reports.
 Verdict = Literal["allowed", "denied", "no-matching-rule", "not-verifiable"]
+
+#: Why ``explain_connectivity`` could not prove a decisive verdict. Each reason names one
+#: class of evidence the configuration analysis does not evaluate.
+NotVerifiableReason = Literal[
+    "schedule",
+    "user-authentication",
+    "exclusions",
+    "sd-wan",
+    "unknown-zone",
+    "unresolved-objects",
+    "enabled",
+]
+
+#: Every not-verifiable reason in canonical output order.
+NOT_VERIFIABLE_REASONS: tuple[NotVerifiableReason, ...] = (
+    "schedule",
+    "user-authentication",
+    "exclusions",
+    "sd-wan",
+    "unknown-zone",
+    "unresolved-objects",
+    "enabled",
+)
 
 #: Where a reference to an object was found.
 ReferenceKind = Literal["firewall-rule", "nat-rule", "group"]
@@ -585,6 +610,15 @@ class ExplainConnectivityOutput(_Output):
         default_factory=list,
         max_length=20,
         description="Facts the configuration did not provide; each one blocks a claim.",
+    )
+    notVerifiableReasons: list[NotVerifiableReason] = Field(
+        default_factory=list,
+        max_length=len(NOT_VERIFIABLE_REASONS),
+        description=(
+            "Why the verdict is not provable, deduplicated and in canonical order: schedule, "
+            "user-authentication, exclusions, sd-wan, unknown-zone, unresolved-objects, "
+            "enabled. Empty only when every criterion was decided."
+        ),
     )
     rulesExamined: int = Field(default=0, ge=0, description="Firewall rules evaluated.")
     truncated: bool = Field(

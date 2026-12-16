@@ -27,15 +27,20 @@ from sophos_firewall_mcp.models.audit import (
     MAX_RULES_REPORTED,
     MAX_TEXT,
     NatEvaluation,
+    NOT_VERIFIABLE_REASONS,
+    NotVerifiableReason,
     RoutingDecision,
     RuleEvaluation,
     ServiceSummary,
     ZoneMatch,
 )
+from sophos_firewall_mcp.models.common import ObjectRef
 from sophos_firewall_mcp.models.firewall import (
+    ExclusionsOutput,
     Ipv4NetworkMatchOutput,
     Ipv6NetworkMatchOutput,
     ServiceMatchOutput,
+    UserAuthenticationOutput,
     ZoneMatchOutput,
 )
 from sophos_firewall_mcp.models.nat import (
@@ -136,6 +141,121 @@ def _service_match(
             return False
     # A protocol/port cannot be mapped to service objects without their definitions.
     return None
+
+
+#: The schedule name the appliance uses for "always active".
+_ALL_THE_TIME = "all the time"
+
+#: The criteria whose members are object references the analysis does not resolve.
+_OBJECT_CRITERIA = ("sourceNetworks", "destinationNetworks", "servicesOrGroups")
+
+#: The security constraints a rule must satisfy to be decisive.
+_SECURITY_CRITERIA = ("schedule", "userAuthentication", "exclusions")
+
+#: The selection lists of an exclusion member, per the projected wire model.
+_EXCLUSION_MEMBER_LISTS = (
+    "zones",
+    "countries",
+    "countryGroups",
+    "fqdnAddresses",
+    "fqdnGroups",
+    "ipv4Addresses",
+    "ipv4Groups",
+    "macAddresses",
+    "ipv6Addresses",
+    "ipv6Groups",
+    "services",
+    "serviceGroups",
+)
+
+#: The five members of the projected ``exclusions`` section.
+_EXCLUSION_MEMBERS = (
+    "sourceZones",
+    "destinationZones",
+    "sourceNetworks",
+    "destinationNetworks",
+    "servicesOrGroups",
+)
+
+#: One clause per security criterion this analysis cannot decide.
+_UNRESOLVED_CLAUSES = {
+    "schedule": 'its schedule is not "All The Time" and the active window is not evaluated',
+    "userAuthentication": (
+        "it applies only to authenticated users and user authentication is not evaluated"
+    ),
+    "exclusions": "it carries exclusions and their members are not evaluated",
+    "enabled": "its enabled state is not projected",
+}
+
+#: The not-verifiable reason each unresolved rule criterion maps to.
+_REASON_BY_FIELD: dict[str, NotVerifiableReason] = {
+    "schedule": "schedule",
+    "userAuthentication": "user-authentication",
+    "exclusions": "exclusions",
+    "enabled": "enabled",
+}
+
+
+def _schedule_match(schedule: ObjectRef | None) -> bool | None:
+    """Whether a rule's schedule is known to be active for the flow.
+
+    A rule with no schedule, or with the appliance's always-active ``All The Time``
+    schedule, is not time-constrained: the criterion is satisfied. Any other schedule is
+    **indeterminate**, not a match: the analysis has no clock and no calendar, so it cannot
+    prove the rule is active now, and reporting such a rule as decisive would state a
+    verdict the evidence does not support. It is never ``False``: an inactive schedule does
+    not prove the rule cannot match the flow, only that this analysis cannot decide it.
+    """
+    if schedule is None:
+        return True
+    if schedule.name.casefold() == _ALL_THE_TIME:
+        return True
+    return None
+
+
+def _user_authentication_match(auth: UserAuthenticationOutput | None) -> bool | None:
+    """Whether a rule's user-authentication requirement is known not to constrain the flow.
+
+    An absent section, or one that selects no users and asks for no web authentication, is
+    not a constraint: the rule applies to the flow as described. A ``usersOrGroups``
+    selection, or ``webAuthenticationForUnknownUsers``, makes the rule conditional on who
+    the traffic comes from, which this analysis cannot attribute, so the criterion is
+    indeterminate. ``excludeUsersFromAccounting`` only affects accounting and does not
+    constrain matching.
+    """
+    if auth is None:
+        return True
+    if auth.usersOrGroups is not None:
+        return None
+    if auth.webAuthenticationForUnknownUsers:
+        return None
+    return True
+
+
+def _selection_has_members(selection: object) -> bool:
+    """Whether one exclusion member selects anything."""
+    for field_name in _EXCLUSION_MEMBER_LISTS:
+        if getattr(selection, field_name, None):
+            return True
+    return bool(getattr(selection, "any", False))
+
+
+def _exclusions_match(exclusions: ExclusionsOutput | None) -> bool | None:
+    """Whether a rule's exclusions are known not to remove the flow.
+
+    An absent section, or one whose every member is empty, excludes nothing: the criterion
+    is satisfied. Any selected member means the rule explicitly removes traffic, and the
+    analysis does not resolve exclusion members, so the criterion is indeterminate rather
+    than a match.
+    """
+    if exclusions is None:
+        return True
+    if any(
+        _selection_has_members(getattr(exclusions, member_name))
+        for member_name in _EXCLUSION_MEMBERS
+    ):
+        return None
+    return True
 
 
 def _nat_interfaces_match(
@@ -425,6 +545,25 @@ def _routing_for(
     )
 
 
+def _unresolved_note(fields: list[str]) -> str:
+    """One sentence naming why each unresolved criterion could not be decided."""
+    clauses: list[str] = []
+    objects = [name for name in fields if name in _OBJECT_CRITERIA]
+    if objects:
+        clauses.append(
+            f"{', '.join(objects)} reference objects whose membership this analysis does "
+            "not resolve"
+        )
+    for name in ("schedule", "userAuthentication", "exclusions", "enabled"):
+        if name in fields:
+            clauses.append(_UNRESOLVED_CLAUSES[name])
+    return (
+        "the rule matches every criterion that could be resolved, but "
+        + "; ".join(clauses)
+        + ", so it may match the flow"
+    )
+
+
 def _evaluate_rules(
     family_rules: list[RuleOutput],
     family: IpFamily,
@@ -460,13 +599,21 @@ def _evaluate_rules(
             ("sourceNetworks", _network_match(rule.sourceNetworks)),
             ("destinationNetworks", _network_match(rule.destinationNetworks)),
             ("servicesOrGroups", _service_match(rule.servicesOrGroups, request.service)),
+            ("schedule", _schedule_match(rule.schedule)),
+            ("userAuthentication", _user_authentication_match(rule.userAuthentication)),
+            ("exclusions", _exclusions_match(rule.exclusions)),
         )
         if any(value is False for _, value in criteria):
             # A criterion that definitively does not match excludes the rule: it must not be
             # decisive, and it is not a candidate either.
             continue
         unresolved = [name for name, value in criteria if value is None]
-        matched_fields = [name for name, value in criteria if value is True]
+        # A satisfied security constraint is not evidence that the rule matched the flow:
+        # "All The Time" is the absence of a time constraint, not a criterion the flow met.
+        # It is reported only when it blocks the rule, through ``unresolvedFields``.
+        matched_fields = [
+            name for name, value in criteria if value is True and name not in _SECURITY_CRITERIA
+        ]
         if unresolved:
             if rule.enabled is not True:
                 continue
@@ -483,11 +630,7 @@ def _evaluate_rules(
                     matchedFields=matched_fields,
                     unresolvedFields=unresolved,
                     logTraffic=rule.logTraffic,
-                    note=(
-                        "the rule matches every criterion that could be resolved, but its "
-                        f"{', '.join(unresolved)} reference objects whose membership this "
-                        "analysis does not resolve, so it may match the flow"
-                    ),
+                    note=_unresolved_note(unresolved),
                 )
             )
             indeterminate.append(_IndeterminateRule(rule, position, unresolved))
@@ -579,6 +722,32 @@ def _indeterminate_evidence(outcome: _RuleOutcome, family: IpFamily | None = Non
     remainder = len(outcome.indeterminate) - len(described)
     more = f" and {remainder} more" if remainder > 0 else ""
     return f"{header}{', '.join(described)}{more}"
+
+
+def _not_verifiable_reasons(
+    matched: list[RuleEvaluation],
+    source: _ResolvedEndpoint,
+    destination: _ResolvedEndpoint,
+    *,
+    sdwan_configured: bool,
+) -> list[NotVerifiableReason]:
+    """The canonical, deduplicated reasons the verdict could not be proven.
+
+    The structured counterpart of ``missingEvidence``: the free text says what happened,
+    this says which classes of evidence are missing. ``unknown-zone`` means an endpoint zone
+    that could not be resolved from the interfaces or the route; ``unresolved-objects``
+    covers address- and service-object membership; the security reasons come from the rules
+    that stayed indeterminate.
+    """
+    found: set[str] = set()
+    for rule in matched:
+        for field_name in rule.unresolvedFields:
+            found.add(_REASON_BY_FIELD.get(field_name, "unresolved-objects"))
+    if not source.zones or not destination.zones:
+        found.add("unknown-zone")
+    if sdwan_configured:
+        found.add("sd-wan")
+    return [reason for reason in NOT_VERIFIABLE_REASONS if reason in found]
 
 
 def _evaluate_nat(
@@ -699,6 +868,7 @@ def _explain_output(
     rules_examined: int,
     truncated: bool,
     budget: _Budget,
+    sdwan_configured: bool = False,
 ) -> ExplainConnectivityOutput:
     """Assemble the bounded explanation from the resolved pieces."""
     canonical_zones = {zone.name.casefold(): zone for zone in zones if zone.name is not None}
@@ -775,6 +945,9 @@ def _explain_output(
         natRules=nat,
         routing=routing,
         missingEvidence=missing[:20],
+        notVerifiableReasons=_not_verifiable_reasons(
+            matched, source, destination, sdwan_configured=sdwan_configured
+        ),
         rulesExamined=rules_examined,
         truncated=truncated,
         scan=budget.report(),
@@ -819,6 +992,9 @@ class _ConnectivityMixin(_ScanMixin):
             "packet capture or live flow simulation, so this is not a packet test.",
             "Rules whose network or service criteria reference objects are reported as not "
             "verifiable: address- and service-object membership is not resolved by this tool.",
+            "A rule is decisive only if its schedule, user authentication and exclusions are "
+            "also resolved: a non-trivial schedule, an authenticated-only rule or a rule with "
+            "exclusions is reported as not verifiable, never as a verdict.",
             "Routing is evaluated over the configured static unicast routes and gateways; the "
             "contract exposes no live routing table, so dynamic routing is not evaluated.",
         ]
@@ -936,7 +1112,10 @@ class _ConnectivityMixin(_ScanMixin):
         rules: dict[IpFamily, list[RuleOutput]] = {}
         nat: dict[IpFamily, list[NatRuleOutput]] = {}
         for family in families:
-            rules[family] = await self._rules(family, budget)
+            # The security posture is requested so a rule whose schedule, user authentication
+            # or exclusions constrain it can be reported as indeterminate instead of
+            # decisive. The audit and object-usage scans keep the compact projection.
+            rules[family] = await self._rules(family, budget, include=("security_features",))
             nat[family] = await self._nat_rules(family, budget)
 
         # When both endpoints are zones the family is ambiguous, but an empty rule base is
@@ -1039,6 +1218,27 @@ class _ConnectivityMixin(_ScanMixin):
         else:
             reason = missing[-1] if missing else "the configuration is insufficient for a verdict"
 
+        # SD-WAN is disclosed, never evaluated: the analysis does not model its policy or
+        # selectors, so it cannot say whether an SD-WAN route would take the flow. A scan
+        # that could not complete cannot prove the absence either, so both cases disclose.
+        sdwan_configured = False
+        if destination.ip is not None and not destination.local:
+            sdwan_family: IpFamily = destination.family or "ipv4"
+            sdwan_routes = await self._sdwan_routes(sdwan_family, budget)
+            sdwan_configured = bool(sdwan_routes) or (
+                f"sdwan-routes-{sdwan_family}" in budget.truncated_collections
+            )
+            if sdwan_configured:
+                notes.append(
+                    "SD-WAN routes are configured, but SD-WAN policy and its link selectors "
+                    "are not evaluated: the route and egress interface reported here are the "
+                    "configured static route or WAN gateway, not the path SD-WAN may choose."
+                )
+                missing.append(
+                    "SD-WAN policy and its link selectors are not evaluated, so an SD-WAN "
+                    "route may override the selected path"
+                )
+
         return _explain_output(
             families=families,
             source=source,
@@ -1057,4 +1257,5 @@ class _ConnectivityMixin(_ScanMixin):
             rules_examined=sum(outcome.examined for outcome in outcomes.values()),
             truncated=budget.truncated or any(outcome.truncated for outcome in outcomes.values()),
             budget=budget,
+            sdwan_configured=sdwan_configured,
         )

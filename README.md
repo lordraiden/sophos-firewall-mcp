@@ -809,8 +809,15 @@ policy, including the threat model and residual risk, is in
   - service status — the running state of system services;
   - log query — log destinations can be configured, but logs cannot be read through this API.
 - **Audit tools are configuration analysis, not packet tests.** `explain_connectivity` reports
-  `method: config-analysis` and returns `not-verifiable` when the configuration does not contain enough
-  evidence. Findings are bounded and report truncation explicitly.
+  `method: config-analysis` and returns `not-verifiable` when the configuration does not contain
+  enough evidence; `notVerifiableReasons` names the missing classes of evidence (`schedule`,
+  `user-authentication`, `exclusions`, `sd-wan`, `unknown-zone`, `unresolved-objects`, `enabled`),
+  deduplicated and in that order. A rule is decisive only when its schedule is absent or
+  `All The Time`, it requires no user authentication and it carries no exclusions — otherwise it is
+  an indeterminate candidate, never a verdict. SD-WAN policy and its link selectors are not
+  evaluated; when SD-WAN routes are configured the response says so instead of guessing a match.
+  `audit_firewall_rules` does not request the security posture, so its findings are unchanged.
+  Findings are bounded and report truncation explicitly.
 - **Pagination is one page per call.** The server never fetches every page automatically; request the
   next page explicitly. `pageSize` is validated to `1..100`.
 - **Excluded by design:** bulk delete, administrator CRUD, user groups, all VPN mutations, WAF, IPS, and

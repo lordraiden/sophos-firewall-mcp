@@ -1111,6 +1111,8 @@ async def test_get_default_projection_omits_the_security_posture(router: Any) ->
     assert "securityFeatures" not in output
     assert "userAuthentication" not in output
     assert "exclusions" not in output
+    # The text block is the same JSON, so the keys are absent there too.
+    assert "securityFeatures" not in result.content[0].text
 
 
 async def test_list_includes_the_security_posture_per_rule(router: Any) -> None:

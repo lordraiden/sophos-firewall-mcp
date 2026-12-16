@@ -74,8 +74,8 @@ EXPECTED_INPUT_PROPERTY_NAME_COUNT = 167
 
 #: The published output surface, pinned: property occurrences at every depth and the number
 #: of distinct names. A change here means the output schema changed.
-EXPECTED_OUTPUT_PROPERTY_COUNT = 4034
-EXPECTED_OUTPUT_PROPERTY_NAME_COUNT = 447
+EXPECTED_OUTPUT_PROPERTY_COUNT = 4035
+EXPECTED_OUTPUT_PROPERTY_NAME_COUNT = 448
 
 #: The complete mutation surface, pinned tool by tool as
 #: ``(destructiveHint, idempotentHint)``. The table is the contract: a new mutation tool
@@ -925,7 +925,7 @@ async def test_every_published_output_property_is_camel_case_at_every_depth() ->
     lowercase word such as ``name`` or ``kind`` is identical in both conventions and passes.
 
     The counts are pinned deliberately. All 112 tools publish an object-rooted output
-    schema, and the walk reaches 4,034 property occurrences over 447 distinct names, at
+    schema, and the walk reaches 4,035 property occurrences over 448 distinct names, at
     every depth the schema nests. A change to any of those numbers means the published
     output surface changed and must be acknowledged here rather than silently shrinking the
     scan.

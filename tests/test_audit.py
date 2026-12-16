@@ -56,6 +56,8 @@ GATEWAYS_V4 = "/routing/gateways/ipv4"
 GATEWAYS_V6 = "/routing/gateways/ipv6"
 ROUTES_V4 = "/routing/static-unicast-routes/ipv4"
 ROUTES_V6 = "/routing/static-unicast-routes/ipv6"
+SDWAN_V4 = "/sd-wan/routes/ipv4"
+SDWAN_V6 = "/sd-wan/routes/ipv6"
 
 AUDIT_TOOLS = {"audit_firewall_rules", "explain_connectivity", "find_object_usage"}
 
@@ -1958,6 +1960,261 @@ async def test_explain_connectivity_states_it_is_not_a_packet_test(router: Any) 
     output = result.structured_content
     assert output["method"] == "config-analysis"
     assert any("not a packet test" in note for note in output["notes"])
+
+
+# -- explain_connectivity: the security constraints it must not guess (#92) ------------
+
+
+async def test_explain_connectivity_keeps_an_all_the_time_rule_decisive(router: Any) -> None:
+    rule = firewall_rule(
+        name="allow-web",
+        sourceZones={"zones": [{"name": "LAN"}]},
+        destinationZones={"zones": [{"name": "WAN"}]},
+        servicesOrGroups={"services": [{"name": "HTTP"}]},
+        schedule={"name": "All The Time"},
+    )
+    install(router, connectivity_collections(rules=[rule]))
+
+    result = await call_tool(
+        "explain_connectivity",
+        {
+            "source": {"ip": "10.0.0.5"},
+            "destination": {"ip": "198.51.100.9"},
+            "service": {"name": "HTTP"},
+        },
+    )
+
+    output = result.structured_content
+    assert output["verdict"] == "allowed"
+    assert output["decisiveRule"]["name"] == "allow-web"
+    assert output["notVerifiableReasons"] == []
+    # A satisfied constraint is not evidence that the flow matched; it is not in the fields.
+    assert "schedule" not in output["decisiveRule"]["matchedFields"]
+
+
+@pytest.mark.parametrize("schedule_name", ["Office Hours", "office hours"])
+async def test_explain_connectivity_treats_a_schedule_as_not_verifiable(
+    router: Any, schedule_name: str
+) -> None:
+    rule = firewall_rule(
+        name="allow-office-hours",
+        sourceZones={"zones": [{"name": "LAN"}]},
+        destinationZones={"zones": [{"name": "WAN"}]},
+        servicesOrGroups={"services": [{"name": "HTTP"}]},
+        schedule={"name": schedule_name},
+    )
+    install(router, connectivity_collections(rules=[rule]))
+
+    result = await call_tool(
+        "explain_connectivity",
+        {
+            "source": {"ip": "10.0.0.5"},
+            "destination": {"ip": "198.51.100.9"},
+            "service": {"name": "HTTP"},
+        },
+    )
+
+    output = result.structured_content
+    # The rule may match the flow, but only inside a window this analysis cannot evaluate.
+    assert output["verdict"] == "not-verifiable"
+    assert output["decisiveRule"] is None
+    assert output["notVerifiableReasons"] == ["schedule"]
+    assert output["firewallRules"][0]["unresolvedFields"] == ["schedule"]
+    assert "active window" in output["firewallRules"][0]["note"]
+    assert any("allow-office-hours" in item for item in output["missingEvidence"])
+
+
+async def test_explain_connectivity_treats_user_authentication_as_not_verifiable(
+    router: Any,
+) -> None:
+    rule = firewall_rule(
+        name="allow-authenticated",
+        sourceZones={"zones": [{"name": "LAN"}]},
+        destinationZones={"zones": [{"name": "WAN"}]},
+        servicesOrGroups={"services": [{"name": "HTTP"}]},
+        userAuthentication={"usersOrGroups": {"any": True}},
+    )
+    install(router, connectivity_collections(rules=[rule]))
+
+    result = await call_tool(
+        "explain_connectivity",
+        {
+            "source": {"ip": "10.0.0.5"},
+            "destination": {"ip": "198.51.100.9"},
+            "service": {"name": "HTTP"},
+        },
+    )
+
+    output = result.structured_content
+    assert output["verdict"] == "not-verifiable"
+    assert output["decisiveRule"] is None
+    assert output["notVerifiableReasons"] == ["user-authentication"]
+    assert output["firewallRules"][0]["unresolvedFields"] == ["userAuthentication"]
+    assert any("allow-authenticated" in item for item in output["missingEvidence"])
+
+
+async def test_explain_connectivity_treats_exclusions_as_not_verifiable(router: Any) -> None:
+    rule = firewall_rule(
+        name="allow-with-exclusions",
+        sourceZones={"zones": [{"name": "LAN"}]},
+        destinationZones={"zones": [{"name": "WAN"}]},
+        servicesOrGroups={"services": [{"name": "HTTP"}]},
+        exclusions={"servicesOrGroups": {"services": [{"name": "HTTP"}]}},
+    )
+    install(router, connectivity_collections(rules=[rule]))
+
+    result = await call_tool(
+        "explain_connectivity",
+        {
+            "source": {"ip": "10.0.0.5"},
+            "destination": {"ip": "198.51.100.9"},
+            "service": {"name": "HTTP"},
+        },
+    )
+
+    output = result.structured_content
+    assert output["verdict"] == "not-verifiable"
+    assert output["decisiveRule"] is None
+    assert output["notVerifiableReasons"] == ["exclusions"]
+    assert output["firewallRules"][0]["unresolvedFields"] == ["exclusions"]
+
+
+async def test_explain_connectivity_ignores_an_empty_security_section(router: Any) -> None:
+    # A section whose members are all empty constrains nothing: the rule stays decisive.
+    rule = firewall_rule(
+        name="allow-web",
+        sourceZones={"zones": [{"name": "LAN"}]},
+        destinationZones={"zones": [{"name": "WAN"}]},
+        servicesOrGroups={"services": [{"name": "HTTP"}]},
+        userAuthentication={
+            "excludeUsersFromAccounting": False,
+            "webAuthenticationForUnknownUsers": False,
+        },
+        exclusions={"sourceZones": {"zones": []}},
+    )
+    install(router, connectivity_collections(rules=[rule]))
+
+    result = await call_tool(
+        "explain_connectivity",
+        {
+            "source": {"ip": "10.0.0.5"},
+            "destination": {"ip": "198.51.100.9"},
+            "service": {"name": "HTTP"},
+        },
+    )
+
+    output = result.structured_content
+    assert output["verdict"] == "allowed"
+    assert output["notVerifiableReasons"] == []
+
+
+async def test_explain_connectivity_discloses_configured_sdwan_routes(router: Any) -> None:
+    collections = connectivity_collections(rules=[ALLOW_RULE])
+    collections[SDWAN_V4] = page([{"name": "sdwan-route", "enabled": True}])
+    install(router, collections)
+
+    result = await call_tool(
+        "explain_connectivity",
+        {
+            "source": {"ip": "10.0.0.5"},
+            "destination": {"ip": "198.51.100.9"},
+            "service": {"name": "HTTP"},
+        },
+    )
+
+    output = result.structured_content
+    assert result.is_error is False
+    # The rule verdict is still reported: the disclosure is additive, not a veto.
+    assert output["verdict"] == "allowed"
+    assert "sd-wan" in output["notVerifiableReasons"]
+    assert any("SD-WAN" in note for note in output["notes"])
+    assert any("SD-WAN" in item for item in output["missingEvidence"])
+    # The disclosure names no route: no match is invented for SD-WAN.
+    assert SDWAN_V4 in called_paths(router)
+
+
+async def test_explain_connectivity_does_not_disclose_sdwan_without_routes(router: Any) -> None:
+    install(router, connectivity_collections(rules=[ALLOW_RULE]))
+
+    result = await call_tool(
+        "explain_connectivity",
+        {
+            "source": {"ip": "10.0.0.5"},
+            "destination": {"ip": "198.51.100.9"},
+            "service": {"name": "HTTP"},
+        },
+    )
+
+    output = result.structured_content
+    assert output["notVerifiableReasons"] == []
+    assert SDWAN_V4 in called_paths(router)
+
+
+async def test_explain_connectivity_reports_an_unknown_destination_zone(router: Any) -> None:
+    # The route's egress interface is not configured, so the destination zone stays unknown.
+    collections = connectivity_collections(
+        rules=[ALLOW_RULE], routes=[route(interface_name="Port9")]
+    )
+    install(router, collections)
+
+    result = await call_tool(
+        "explain_connectivity",
+        {
+            "source": {"ip": "10.0.0.5"},
+            "destination": {"ip": "198.51.100.9"},
+            "service": {"name": "HTTP"},
+        },
+    )
+
+    output = result.structured_content
+    assert "unknown-zone" in output["notVerifiableReasons"]
+    assert any("zone" in item for item in output["missingEvidence"])
+
+
+async def test_explain_connectivity_reports_every_reason_once_in_canonical_order(
+    router: Any,
+) -> None:
+    schedule_rule = firewall_rule(
+        name="allow-office-hours",
+        sourceZones={"zones": [{"name": "LAN"}]},
+        destinationZones={"zones": [{"name": "WAN"}]},
+        servicesOrGroups={"services": [{"name": "HTTP"}]},
+        schedule={"name": "Office Hours"},
+    )
+    excluded_rule = firewall_rule(
+        name="allow-with-exclusions",
+        sourceZones={"zones": [{"name": "LAN"}]},
+        destinationZones={"zones": [{"name": "WAN"}]},
+        servicesOrGroups={"services": [{"name": "HTTP"}]},
+        exclusions={"destinationNetworks": {"ipv4Groups": [{"name": "wan-subnets"}]}},
+    )
+    collections = connectivity_collections(rules=[schedule_rule, excluded_rule])
+    collections[SDWAN_V4] = page([{"name": "sdwan-route"}])
+    install(router, collections)
+
+    result = await call_tool(
+        "explain_connectivity",
+        {
+            "source": {"ip": "10.0.0.5"},
+            "destination": {"ip": "198.51.100.9"},
+            "service": {"name": "HTTP"},
+        },
+    )
+
+    output = result.structured_content
+    # Deduplicated and in the documented canonical order, whatever order the rules matched.
+    assert output["notVerifiableReasons"] == ["schedule", "exclusions", "sd-wan"]
+
+
+async def test_the_projection_option_never_reaches_the_appliance(router: Any) -> None:
+    """The security projection is a tool-side selector, not a wire query parameter."""
+    install(router, {RULES_V4: page([firewall_rule(name="disabled", enabled=False)])})
+
+    await call_tool("audit_firewall_rules", {"checks": ["disabled"], "ip_family": "ipv4"})
+
+    # The projection option is a tool-side selector and never reaches the appliance.
+    for call in router.calls:
+        assert "include" not in call.request.url.params
 
 
 # -- find_object_usage ----------------------------------------------------------------
