@@ -23,13 +23,18 @@ release:
     status endpoints, and three read-only audit/composite tools. The 112 tools
     are 107 one-to-one tools plus 5 composite tools; the IPv4/IPv6 pairs share
     one tool each and the required `ip_family` argument selects the family.
+    One further domain, `management`, is opt-in and read-only: 14 tools over
+    20 management-plane reads, published only when
+    `SOPHOS_TOOL_DOMAINS=management`, so the default totals stay at 145
+    operations / 112 tools / 11 domains.
   rule: >-
-    An operation is part of the v1 surface only when it appears in `tool_map`.
-    Composite tools reuse those audited operations and add no new Sophos
-    endpoint. Every other operation is listed with an explicit exclusion
-    reason. Bulk delete is excluded everywhere. Tool names below are the
-    intended v1 surface; the domain issues (#27-#31, #35) own the
-    implementation and #32 owns the final reconciliation.
+    An operation is part of the default surface only when it appears in
+    `tool_map`. A second tier covers the opt-in `management` domain in
+    `opt_in_tool_map`: those operations have real read-only tools but are not
+    published by default, so they are rendered as covered (opt-in) and do not
+    count toward the default totals. Composite tools reuse audited operations
+    and add no new Sophos endpoint. Every other operation is listed with an
+    explicit exclusion reason. Bulk delete is excluded everywhere.
 
 # ---------------------------------------------------------------------------
 # Domain sections, in the canonical order used by the generated document.
@@ -397,6 +402,55 @@ tool_notes:
   deleteNetworkInterface: "VLAN only: pre-reads the interface with getNetworkInterface and rejects any type other than vlan; physical, bridge, LAG and XFRM interfaces are read-only"
   getDnsProtectionStatus: "read-only status; not a general firewall health check"
   getCellularWanStatus: "read-only status; not a general firewall health check"
+
+# ---------------------------------------------------------------------------
+# Opt-in, read-only domain. Its operations are covered by real tools but are
+# not published by default, so they stay out of the 145-operation / 112-tool
+# totals and are rendered in their own generated section. Add an operation
+# here only after its tool exists in the opt-in domain module; the generator
+# supports exactly one opt-in domain until a second one needs a per-domain
+# operation mapping.
+# ---------------------------------------------------------------------------
+opt_in_domains:
+  - management
+
+opt_in_tool_map:
+  getAllAclExceptionRulesIpv4: acl_exception_list
+  getAllAclExceptionRulesIpv6: acl_exception_list
+  getAclExceptionRuleIpv4: acl_exception_get
+  getAclExceptionRuleIpv6: acl_exception_get
+  getAPIConfig: api_settings_get
+  getSupportAccessSetting: support_access_get
+  getAdministrators: administrators_list
+  listAccessProfiles: access_profiles_list
+  listAccessPermissions: access_permissions_list
+  getLoginSecuritySettings: login_security_get
+  getOtpSettings: mfa_settings_get
+  listSecurityUpdates: security_updates_list
+  getPatternSettings: pattern_updates_get
+  getLogSettings: log_destinations_list
+  getSyslogServers: log_destinations_list
+  getLogViewerLogComponents: log_destinations_list
+  getCentralFirewallReportingLogComponents: log_destinations_list
+  getAttacks: dos_attack_summary_get
+  getAttacksByFlood: dos_attack_summary_get
+  getAllPolicies: dos_policies_list
+
+opt_in_tool_notes:
+  acl_exception_list: "Which sources may reach the appliance's own management services, and is WAN-side administration restricted?"
+  acl_exception_get: "Is this one management-access exception as narrow as intended?"
+  api_settings_get: "Who may call the Configuration REST API, and is the API enabled at all?"
+  support_access_get: "Is temporary vendor support access open right now, and until when?"
+  administrators_list: "Who can administer this firewall, with which profile, and is any account unexpected or inactive?"
+  access_profiles_list: "What can each administrator profile actually do, and which profiles can write?"
+  access_permissions_list: "Which administrative permissions exist, and which can be granted write access?"
+  login_security_get: "Is brute-force protection enabled on the administrative login?"
+  mfa_settings_get: "Is administrative login protected by a second factor, and for whom?"
+  security_updates_list: "Is this appliance patched for the vulnerabilities the API can report?"
+  pattern_updates_get: "Are the appliance's detection patterns kept current?"
+  log_destinations_list: "Are security events shipped off-box, and which components are missing from each destination?"
+  dos_attack_summary_get: "Is flood protection applied, is it dropping traffic, and who is flooding?"
+  dos_policies_list: "What flood thresholds are configured, and are they enforced per source or globally?"
 
 # ---------------------------------------------------------------------------
 # Composite tools. They reuse audited operations from tool_map and add no new
