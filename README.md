@@ -17,14 +17,17 @@ It is not the Sophos Central Firewall Management API: the only backend is
 `https://<SOPHOS_HOST>:<SOPHOS_PORT>/api/firewall-config/v1` on the appliance itself, authenticated with a
 Bearer API key.
 
-> **0.9.1 is the current release.** It is a patch release that adds `SOPHOS_CONFIRMATION_MODE`:
-> `required` (the default) keeps the **24 high-risk mutations** failing closed when the client cannot
-> answer a form-mode confirmation, while `auto` is the explicit compatibility opt-in for a host whose
-> MCP client implements no elicitation — a capable client is still asked. It carries the 0.9.0 policy
-> itself: every mutation declares one of two risk levels, the 24 high-risk changes (21 static, 3
-> argument-conditional) confirm and fail closed, and the 14 normal mutations run without asking. No
-> tool is renamed, added or removed and no argument changes; the surface stays at 112 tools and the
-> catalog is 494,055 bytes. **0.8.0
+> **0.10.0 is the current release.** It closes seven issues (#92–#98): opt-in rule security posture
+> (`include: ["security_features"]`), a `view: "summary"` triage view for `firewall_rule_list`,
+> `position: null` on filtered rule lists, an `explain_connectivity` that refuses verdicts it cannot
+> prove (with `notVerifiableReasons` and SD-WAN disclosure), a redacted JSONL mutation audit log with
+> a `confirmation` result field, transport-level read-only enforcement, and an opt-in read-only
+> `management` domain (14 tools, published only when `SOPHOS_TOOL_DOMAINS` names it). No tool is
+> renamed or removed: the default surface stays at **112 tools** (74 read-only / 38 mutations) and
+> the catalog is **524,950 bytes**. **0.9.1 added `SOPHOS_CONFIRMATION_MODE`:** `required` (the
+> default) keeps the **24 high-risk mutations** failing closed when the client cannot answer a
+> form-mode confirmation, while `auto` is the explicit compatibility opt-in for a host whose
+> MCP client implements no elicitation — a capable client is still asked. **0.8.0
 > introduced the confirmation transport, the domain selector, the invocation rate limit, the exact
 > `mcp==2.3.0` pin and JSON-RPC `-32602` errors:** its four gated deletes are unchanged. **0.7.0
 > remains the breaking release:** the 40 IPv4/IPv6 tool pairs collapse into one tool per concept
@@ -35,7 +38,8 @@ Bearer API key.
 > Sophos wire names); 0.5.0 unified every published *input* parameter on snake_case; 0.4.0 was the
 > breaking, REST-only migration: the XML transport, the XML credentials, the raw XML tool, the
 > semantic router and FastEmbed are gone, with no compatibility mode. See
-> [`CHANGELOG.md`](CHANGELOG.md), the [0.9.1 release notes](docs/release/RELEASE-0.9.1.md), the
+> [`CHANGELOG.md`](CHANGELOG.md), the [0.10.0 release notes](docs/release/RELEASE-0.10.0.md), the
+> [0.9.1 release notes](docs/release/RELEASE-0.9.1.md), the
 > [0.9.0 release notes](docs/release/RELEASE-0.9.0.md), the
 > [0.8.0 release notes](docs/release/RELEASE-0.8.0.md), the
 > [0.7.1 release notes](docs/release/RELEASE-0.7.1.md), the
@@ -416,18 +420,24 @@ fall back to the `content` text block otherwise; never parse both.
 
 ## Context cost
 
-`tools/list` returns all **112 default tools in a single response**: **494,055 bytes** on the wire
+`tools/list` returns all **112 default tools in a single response**: **524,950 bytes** on the wire
 (the raw JSON-RPC response line over STDIO, including the trailing newline) — roughly
-**123k tokens** at ~4 bytes per token. The four-way split is:
+**131k tokens** at ~4 bytes per token. The four-way split is:
 
 | Component | Bytes | Share |
 |---|---:|---:|
-| Input schemas | 191,630 | 38.8% |
-| Output schemas | 242,915 | 49.2% |
-| Descriptions | 38,489 | 7.8% |
-| Envelope (names, titles, annotations, JSON-RPC wrapper) | 21,021 | 4.3% |
+| Input schemas | 193,660 | 36.9% |
+| Output schemas | 270,051 | 51.4% |
+| Descriptions | 40,218 | 7.7% |
+| Envelope (names, titles, annotations, JSON-RPC wrapper) | 21,021 | 4.0% |
 
-The output schemas are still the largest part, but the catalog trim removed **133,883
+The default catalog grew by **30,895 bytes (+6.3%)** against 0.9.1 (494,055 bytes): input
+191,630 → 193,660 (+2,030), output 242,915 → 270,051 (+27,136), descriptions 38,489 → 40,218
+(+1,729), envelope 21,021 unchanged. The growth is the deliberate 0.10.0 schema additions
+(`include`/posture fields for #93, `confirmation` for #94, `view`/`requiresAuthentication` for
+#98); the output-schema bound moved from 260,000 to 275,000 for the 270,051 bytes measured.
+
+The output schemas are still the largest part, but the 0.8.0 catalog trim removed **133,883
 bytes (−21.3%)** from the pre-trim baseline measured with the same script (627,848
 bytes): the repeated `$defs` model
 docstrings and field descriptions (the same `ObjectRef` definition appeared 64 times and
@@ -439,12 +449,14 @@ because they document the `total`/`items` trap and the 1-based position. The mea
 is reproducible with `scripts/measure_catalog.py`; the full method and the before/after
 table are in [`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md).
 
-The opt-in `management` domain is measured separately: adding it publishes **14 more tools** and
-**29,132 bytes** of catalog (4,429 input, 16,789 output, 5,369 descriptions, 2,545 envelope), so a
-management-only deployment loads about **7k tokens** instead of 123k. The numbers are recorded in
-[`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md) and reproducible with
-`scripts/measure_catalog.py --domains management`. The default totals above are provisional as of
-the issue branch and are re-measured when the release is integrated.
+The opt-in `management` domain is measured separately: a management-only selection publishes
+**14 tools** and **29,132 bytes** of catalog (4,429 input, 16,789 output, 5,369 descriptions,
+2,545 envelope), so it loads about **7k tokens** instead of 131k. All seven domains publish
+**126 tools** and **553,979 bytes** (198,089 input, 286,840 output, 45,587 descriptions,
+23,463 envelope) — **29,029 bytes** more than the default surface. The numbers are measured on the
+0.10.0 release commit, recorded in [`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md) and reproducible
+with `scripts/measure_catalog.py --domains management` and
+`scripts/measure_catalog.py --domains firewall,nat,objects,users,network,audit,management`.
 
 There is **no pagination cursor**: the pinned MCP SDK's `MCPServer` accepts
 `PaginatedRequestParams` and ignores it, and exposes no public hook to supply a page. The
@@ -554,7 +566,7 @@ Desktop's `claude_desktop_config.json`, or the equivalent in Cursor / Antigravit
         "-e", "SOPHOS_VERIFY_SSL",
         "-e", "SOPHOS_MAX_CONCURRENCY",
         "-e", "SOPHOS_READ_ONLY_MODE",
-        "ghcr.io/lordraiden/sophos-firewall-mcp:0.9.1"
+        "ghcr.io/lordraiden/sophos-firewall-mcp:0.10.0"
       ],
       "env": {
         "SOPHOS_HOST": "192.168.1.1",
@@ -629,7 +641,7 @@ The image is published to GHCR as **`ghcr.io/lordraiden/sophos-firewall-mcp`**.
 
 | Tag | Meaning |
 |---|---|
-| `0.9.1`, `0.9` | Stable release tags, published only from an approved release. |
+| `0.10.0`, `0.10` | Stable release tags, published only from an approved release. |
 | `latest` | Moved **only** by an approved release promotion — never by a push to `main`. |
 | `main`, `sha-<short>` | Development builds from `main`. Not a release; no stability guarantee. |
 
@@ -644,7 +656,7 @@ docker run -i --rm \
   -e SOPHOS_API_KEY_FILE=/run/secrets/sophos_api_key \
   -e SOPHOS_VERIFY_SSL=true \
   -v "$PWD/sophos_api_key:/run/secrets/sophos_api_key:ro" \
-  ghcr.io/lordraiden/sophos-firewall-mcp:0.9.1
+  ghcr.io/lordraiden/sophos-firewall-mcp:0.10.0
 ```
 
 `docker-compose.yml` in this repository is a REST-only reference: it passes the same variables, keeps
@@ -741,7 +753,7 @@ SOPHOS_READ_ONLY_MODE=true
 ```
 
 That publishes the 14 read-only management tools and nothing else (`tools/list` is about 29 KB
-instead of 494 KB) and answers: who can administer the firewall and with which profile, whether
+instead of 524 KB) and answers: who can administer the firewall and with which profile, whether
 WAN-side management access and MFA are restricted, whether the appliance is patched and patterns are
 current, whether security logs leave the box, and whether DoS protection is applied. It cannot list
 or change firewall rules, NAT, objects or users; select the traffic-plane domains for that. The
@@ -800,10 +812,11 @@ administrator profile or a host-side approval policy.
 
 ### Mutation audit log
 
-Every mutation tool call writes exactly one **redacted JSONL record** to `stderr`, through the dedicated
-`sophos_firewall_mcp.audit` logger. The record is the whole log line — no timestamp prefix, level or
-logger name is added around it, and the logger does not propagate to the root handler — so `jq` reads a
-captured stream directly. Read-only tools never write a record.
+Every mutation tool call that reaches the handler writes exactly one **redacted JSONL record** to
+`stderr`, through the dedicated `sophos_firewall_mcp.audit` logger. The record is the whole log
+line — no timestamp prefix, level or logger name is added around it, and the logger does not
+propagate to the root handler — so `jq` reads a captured stream directly. Read-only tools never
+write a record.
 
 ```json
 {"ts":"2026-12-16T20:11:04.518Z","tool":"firewall_rule_set_enabled","ip_family":"ipv4","target":"allow-lan-to-wan","risk":"high","confirmation":"accepted","http_status":200,"ambiguous":false,"duration_ms":41.152,"outcome":"succeeded"}
@@ -855,10 +868,10 @@ jq -c 'select(.target == "allow-lan-to-wan") | {ts, tool, confirmation, http_sta
 jq -c 'select(.ambiguous)' audit.jsonl
 ```
 
-One case is not recorded: a call the MCP SDK rejects *before* the handler runs for a reason other than
-the gate's own decision — a transport that cannot carry the elicitation question, or a rejected
-multi-round resume state. The gate's own fail-closed decision is recorded (`outcome: "refused"`), and so
-is every call that reached a handler.
+Calls the MCP SDK rejects *before* the handler runs are not recorded: schema-invalid arguments,
+a transport that cannot carry the elicitation question (no back channel), and a rejected
+multi-round resume state. The gate's own fail-closed decision is recorded (`outcome: "refused"`),
+and so is every call that reached a handler — including declined, cancelled and refused decisions.
 
 ## Invocation rate and concurrency
 
@@ -963,6 +976,27 @@ policy, including the threat model and residual risk, is in
   evaluated; when SD-WAN routes are configured the response says so instead of guessing a match.
   `audit_firewall_rules` does not request the security posture, so its findings are unchanged.
   Findings are bounded and report truncation explicitly.
+- **A filtered `firewall_rule_list` has no evaluation position.** With `name_contains` or
+  `name_not_equals` the appliance returns the filtered sequence, not the rule base's order, so
+  every item reports `position: null`; a single-object read or write also reports `null`. `null`
+  means "not derivable here", never "first rule" — page through the unfiltered list when global
+  order matters.
+- **`firewall_rule_list`'s `outputSchema` stays the full page shape.** With `view: "summary"` the
+  result carries only the triage members, which are a strict subset of the full projection plus
+  `requiresAuthentication` (already declared by the full schema), so the result validates against
+  the published schema; the schema itself is not narrowed to the summary fields and the full rule
+  stays the contract. A summary is for triage: read the rule in full before cloning or mutating it,
+  and `include` together with `view: "summary"` is rejected before any request.
+- **The mutation audit log does not record calls the MCP SDK rejects.** A schema-invalid argument,
+  a transport with no back channel, or a rejected multi-round resume state fails before the
+  handler runs and writes no audit record. The gate's own fail-closed decision and every
+  declined/cancelled/refused decision are recorded (`outcome: "refused"`), as is every call that
+  reached a handler; read-only tools never write a record.
+- **`SOPHOS_CONFIRMATION_MODE=auto` deliberately weakens the fail-closed guarantee for incapable
+  clients.** The bypass is never silent — the resolver logs one `WARNING` naming the tool, action
+  and target, the gated result carries `confirmation: "auto-bypassed"`, and the audit record
+  carries it too — but the client was not asked. Human approval must come from the surrounding
+  workflow; leave the default `required` when the client can answer or no other approval exists.
 - **Pagination is one page per call.** The server never fetches every page automatically; request the
   next page explicitly. `pageSize` is validated to `1..100`.
 - **Excluded by design:** bulk delete, administrator CRUD, user groups, all VPN mutations, WAF, IPS, and
@@ -996,6 +1030,10 @@ documented in [`docs/live-evidence/README.md`](docs/live-evidence/README.md).
   access and phase reviews.
 - [Live evidence](docs/live-evidence/) — what was verified against a real appliance, and what was
   deferred with a reason.
+- [Release notes 0.10.0](docs/release/RELEASE-0.10.0.md) — the minor release that adds opt-in
+  rule security posture, the summary rule view, provable connectivity verdicts, the mutation audit
+  log, transport-level read-only enforcement and the opt-in management domain, with its rollback
+  plan and publication checklist.
 - [Release notes 0.9.1](docs/release/RELEASE-0.9.1.md) — the patch release that adds
   `SOPHOS_CONFIRMATION_MODE` so a client without elicitation can run the high-risk mutations under an
   explicit opt-in, with its rollback plan and publication checklist.
