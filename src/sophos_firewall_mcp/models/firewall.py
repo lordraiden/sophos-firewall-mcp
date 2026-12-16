@@ -1417,6 +1417,7 @@ class FirewallRuleOutputBase(_WireModel):
     createdAt: datetime | None = None
     updatedAt: datetime | None = None
 
+
 class FirewallRuleOutput(MutationResultMixin, FirewallRuleOutputBase):
     """A firewall rule of either IP family, projected for MCP output.
 
