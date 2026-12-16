@@ -69,13 +69,13 @@ EXPECTED_EMPTY_INPUT_TOOL_COUNT = 7
 
 #: The published input surface, pinned: property occurrences at every depth and the number
 #: of distinct names. A change here means the input schema changed.
-EXPECTED_INPUT_PROPERTY_COUNT = 1324
-EXPECTED_INPUT_PROPERTY_NAME_COUNT = 167
+EXPECTED_INPUT_PROPERTY_COUNT = 1325
+EXPECTED_INPUT_PROPERTY_NAME_COUNT = 168
 
 #: The published output surface, pinned: property occurrences at every depth and the number
 #: of distinct names. A change here means the output schema changed.
-EXPECTED_OUTPUT_PROPERTY_COUNT = 4035
-EXPECTED_OUTPUT_PROPERTY_NAME_COUNT = 448
+EXPECTED_OUTPUT_PROPERTY_COUNT = 4041
+EXPECTED_OUTPUT_PROPERTY_NAME_COUNT = 449
 
 #: The complete mutation surface, pinned tool by tool as
 #: ``(destructiveHint, idempotentHint)``. The table is the contract: a new mutation tool
@@ -875,10 +875,11 @@ async def test_every_published_input_property_is_snake_case_at_every_depth() -> 
     in both conventions and passes.
 
     The counts are pinned deliberately. 105 of the 112 tools publish at least one input
-    property (the other 7 declare no parameters), and the walk reaches 1,324 property
-    occurrences over 167 distinct names, at every depth the schema nests. A change to any
-    of those numbers means the published input surface changed and must be acknowledged
-    here rather than silently shrinking the scan.
+    property (the other 7 declare no parameters), and the walk reaches 1,325 property
+    occurrences over 168 distinct names, at every depth the schema nests. ``view`` (the
+    ``firewall_rule_list`` output selector) accounts for the last occurrence and name. A
+    change to any of those numbers means the published input surface changed and must be
+    acknowledged here rather than silently shrinking the scan.
     """
     tools = await tools_by_name()
 
@@ -925,10 +926,11 @@ async def test_every_published_output_property_is_camel_case_at_every_depth() ->
     lowercase word such as ``name`` or ``kind`` is identical in both conventions and passes.
 
     The counts are pinned deliberately. All 112 tools publish an object-rooted output
-    schema, and the walk reaches 4,035 property occurrences over 448 distinct names, at
-    every depth the schema nests. A change to any of those numbers means the published
-    output surface changed and must be acknowledged here rather than silently shrinking the
-    scan.
+    schema, and the walk reaches 4,041 property occurrences over 449 distinct names, at
+    every depth the schema nests. ``requiresAuthentication`` is the last name: the six
+    tools that project one rule now publish it, and the summary view reuses the same
+    member. A change to any of those numbers means the published output surface changed
+    and must be acknowledged here rather than silently shrinking the scan.
     """
     tools = await tools_by_name()
 

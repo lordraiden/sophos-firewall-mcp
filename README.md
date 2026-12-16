@@ -300,7 +300,8 @@ A **no-argument read** — the tool publishes no properties, so `arguments` is e
 ```
 
 A **paginated list** — `firewall_rule_list` publishes `ip_family`, `page`, `page_size`,
-`page_total`, `name_contains`, `name_not_equals` and the opt-in `include`:
+`page_total`, `name_contains`, `name_not_equals`, the opt-in `include` and the output
+`view`:
 
 ```json
 {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -354,7 +355,9 @@ This is the verification path for a write. `firewall_rule_create` and `firewall_
 the same members, so you can write a rule and read it back to confirm the applied posture — the IPS
 and web policies, TLS decryption, the user-authentication requirement and the exclusions — instead
 of opening the Web Admin Console. `firewall_rule_list` honours the option per rule, so a whole page
-can be checked in one call.
+can be checked in one call, and each rule then also reports the one-bit
+`requiresAuthentication` (whether it carries a user-authentication selection), so a read does not
+have to reimplement the presence test.
 
 The projection is **opt-in** so the default response and the published catalog stay compact: without
 `include` the three members are absent, and an absent member always means **not returned**, never
@@ -362,6 +365,35 @@ The projection is **opt-in** so the default response and the published catalog s
 a tool-side selector and is never sent to the appliance. The two audit tools do not request it;
 `explain_connectivity` reads the schedule, user authentication and exclusions it needs for its own
 verdict.
+
+### Scanning a rule base: `view: "summary"`
+
+`firewall_rule_list` takes an output `view`, defaulting to `full`. `view: "summary"` returns a
+bounded triage projection per rule instead of the whole rule:
+
+- identity and order: `id`, `name`, `position`, `ipFamily`;
+- state: `enabled`, `action`, `logTraffic`, `requiresAuthentication`;
+- coverage: `sourceZones`, `destinationZones`, `sourceNetworks`, `destinationNetworks`,
+  `servicesOrGroups`, `schedule`.
+
+The `description`, `createdAt`, `updatedAt`, the security posture (`securityFeatures`,
+`userAuthentication`, `exclusions`) and the full `userAuthentication` object are absent; a member
+the appliance did not return is omitted rather than published as `null`. The page envelope is
+unchanged: `items`, `pages` and `wafRulesSkipped` keep their shape.
+
+Summary is for triage only. It carries enough identity (`id`, or the exact `name`) to call
+`firewall_rule_get`, and a rule must be read in full before it is cloned or mutated: a summary is
+not a rule body. The security posture is a full-view option, so `include` together with
+`view: "summary"` is rejected before any request instead of silently dropping the requested
+members.
+
+**`position` semantics.** The API does not return a rule's evaluation position, so the tool derives
+it only where it is exact: on an **unfiltered** list, from the page offset and the item's index
+(`(page − 1) × page_size + index + 1`, counted over the appliance's page, so a WAF rule still
+consumes a number). A **filtered** list (`name_contains`/`name_not_equals`) numbers the filtered
+sequence, which is not the rule base's order, so every item reports `position: null`; so does a
+single-object read or write, where the position is not returned at all. `null` always means "not
+derivable here", never "first rule": page through the unfiltered list when global order matters.
 
 ### Read one of `content` / `structuredContent`, not both
 

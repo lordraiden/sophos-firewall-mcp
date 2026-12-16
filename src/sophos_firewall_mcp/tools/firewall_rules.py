@@ -31,14 +31,21 @@ Safety decisions encoded here:
 * WAF rules are out of v1 scope. ``create`` only accepts ``ruleType: firewall``; ``get``
   and ``clone`` reject a WAF target; ``list`` omits WAF rules and reports how many it
   skipped instead of hiding them.
-* The API returns no evaluation ``position`` on a rule object. The list tools
-  derive it from the page offset and the item's index in the returned page; a single-object
-  read or write reports ``position: null`` rather than inventing a value.
+* The API returns no evaluation ``position`` on a rule object. An unfiltered list derives
+  it from the page offset and the item's index in the returned page; a filtered list
+  reports ``position: null`` because the returned order is the filtered sequence, not the
+  rule base's evaluation order, and a single-object read or write reports ``null`` too.
+  ``null`` always means "not derivable here", never "first rule".
 * The security posture (``securityFeatures``, ``userAuthentication``, ``exclusions``) is an
   **opt-in** projection of the two read tools: it is parsed on every read but reported only
   when ``include`` names ``"security_features"``, so the default response keeps the compact
   0.9.1 shape. ``None`` means "not returned", never "disabled". Create and update accept the
   members as inputs but do not take ``include``.
+* ``firewall_rule_list`` also takes an output ``view``: ``full`` (the default) or
+  ``summary``, the bounded triage projection that omits the description, timestamps,
+  security posture and exclusions and keeps ``requiresAuthentication`` as a single bit.
+  ``include`` is rejected with ``view="summary"`` before any request: the security posture
+  belongs to the full view.
 * PATCH sends only the fields the caller set (``exclude_unset=True``) with the API's
   ``application/json`` content type; an explicit ``null`` on an optional member is a JSON
   Merge Patch removal. Nothing is retried: the shared client never retries writes.
@@ -87,8 +94,10 @@ from sophos_firewall_mcp.models.firewall import (
     DeleteFirewallRuleInput,
     DeleteFirewallRuleOutput,
     FirewallRuleOutput,
+    FirewallRuleSummary,
     GetFirewallRuleInput,
     ListFirewallRulesInput,
+    ListFirewallRuleSummariesOutput,
     ListFirewallRulesOutput,
     MoveFirewallRuleInput,
     MoveFirewallRuleOutput,
@@ -228,25 +237,39 @@ def _project_rule(payload: Mapping[str, Any], model: type[RuleT]) -> RuleT:
         ) from exc
 
 
-def _with_security_posture(rule: RuleT, include: Sequence[str]) -> RuleT:
+def _with_security_posture(
+    rule: FirewallRuleOutput, include: Sequence[str], *, summary: bool = False
+) -> FirewallRuleOutput:
     """Drop the opt-in security posture unless the request asked for it.
 
     The appliance payload carries ``securityFeatures``, ``userAuthentication`` and
     ``exclusions``, and they are parsed on every read so the projection cannot drift from
     the contract. They are then nulled out unless ``include`` names
-    ``"security_features"``: the SDK serializes with ``exclude_none``, so a default read
-    returns exactly the keys it returned before the option existed. ``None`` always means
-    "not returned here", never "disabled".
+    ``"security_features"``: the output model omits an absent posture in its serializer, so
+    a default read returns exactly the keys it returned before the option existed.
+    ``None`` always means "not returned here", never "disabled".
+
+    ``requiresAuthentication`` is the one-bit summary of the posture. It is derived while
+    ``userAuthentication`` is still parsed, and it is reported for the full view only when
+    the posture was requested and for the summary view always; otherwise it is nulled too,
+    so the full view keeps its pre-option keys.
     """
     if "security_features" in include:
-        return rule
+        return rule.model_copy(
+            update={"requiresAuthentication": rule.userAuthentication is not None}
+        )
     return rule.model_copy(
-        update={"securityFeatures": None, "userAuthentication": None, "exclusions": None}
+        update={
+            "securityFeatures": None,
+            "userAuthentication": None,
+            "exclusions": None,
+            "requiresAuthentication": (rule.userAuthentication is not None) if summary else None,
+        }
     )
 
 
 def _parse_ipv4_rule(
-    payload: Mapping[str, Any], include: Sequence[str] = ()
+    payload: Mapping[str, Any], include: Sequence[str] = (), *, summary: bool = False
 ) -> FirewallRuleOutput | None:
     """Project an IPv4 rule, or return ``None`` when the payload is the excluded WAF variant.
 
@@ -257,13 +280,15 @@ def _parse_ipv4_rule(
     if payload.get("ruleType") == "waf":
         return None
     rule = _project_rule({**payload, "ipFamily": "ipv4"}, FirewallRuleOutput)
-    return _with_security_posture(rule, include)
+    return _with_security_posture(rule, include, summary=summary)
 
 
-def _parse_ipv6_rule(payload: Mapping[str, Any], include: Sequence[str] = ()) -> FirewallRuleOutput:
+def _parse_ipv6_rule(
+    payload: Mapping[str, Any], include: Sequence[str] = (), *, summary: bool = False
+) -> FirewallRuleOutput:
     """Project an IPv6 rule (the IPv6 API has no WAF variant)."""
     rule = _project_rule({**payload, "ipFamily": "ipv6"}, FirewallRuleOutput)
-    return _with_security_posture(rule, include)
+    return _with_security_posture(rule, include, summary=summary)
 
 
 def _require_firewall_rule(rule: RuleT | None) -> RuleT:
@@ -273,18 +298,23 @@ def _require_firewall_rule(rule: RuleT | None) -> RuleT:
     return rule
 
 
-def _rule_position(request: ListFirewallRulesInput, index: int) -> int:
+def _rule_position(request: ListFirewallRulesInput, index: int) -> int | None:
     """Derive the 1-based evaluation position of the item at *index* in the returned page.
 
-    The API returns no ``position`` on a rule object, so the list tools derive
-    it from the page offset and the item's index in the page the appliance returned:
+    The API returns no ``position`` on a rule object, so an unfiltered list derives it
+    from the page offset and the item's index in the page the appliance returned:
     ``(page - 1) * page_size + index + 1``. ``index`` counts every item in the page,
     including the WAF rules the projection omits, so a position can skip a number when a
     WAF rule precedes a firewall rule; the skipped rules are reported in
-    ``wafRulesSkipped``. The value is exact for an unfiltered page; with
-    ``name_contains``/``name_not_equals`` the appliance returns a filtered page, so the
-    position is the one within the filtered sequence rather than the full rule base.
+    ``wafRulesSkipped``.
+
+    A filtered list returns ``None``: the appliance returns a filtered page, so the
+    index is the rule's rank inside the filtered sequence, not its global evaluation
+    position. Publishing that rank as ``position`` would let a caller mistake it for the
+    global order, so it is never derived here; page through the unfiltered list instead.
     """
+    if request.name_contains is not None or request.name_not_equals is not None:
+        return None
     return (request.page - 1) * request.page_size + index + 1
 
 
@@ -423,15 +453,21 @@ class FirewallRuleAdapter(DomainAdapter):
 
     async def list_ipv4(self, request: ListFirewallRulesInput) -> ListFirewallRulesOutput:
         include = request.include
+        summary = request.view == "summary"
         items, pages, skipped = await self._list(
-            _IPV4_COLLECTION, request, lambda raw: _parse_ipv4_rule(raw, include)
+            _IPV4_COLLECTION,
+            request,
+            lambda raw: _parse_ipv4_rule(raw, include, summary=summary),
         )
         return ListFirewallRulesOutput(items=items, pages=pages, wafRulesSkipped=skipped)
 
     async def list_ipv6(self, request: ListFirewallRulesInput) -> ListFirewallRulesOutput:
         include = request.include
+        summary = request.view == "summary"
         items, pages, _ = await self._list(
-            _IPV6_COLLECTION, request, lambda raw: _parse_ipv6_rule(raw, include)
+            _IPV6_COLLECTION,
+            request,
+            lambda raw: _parse_ipv6_rule(raw, include, summary=summary),
         )
         return ListFirewallRulesOutput(items=items, pages=pages)
 
@@ -569,10 +605,18 @@ def register_firewall_tools(server: MCPServer[AppContext], *, read_only: bool) -
             "getAllFirewallRulesIpv6, selected by the required ip_family). Returns at most "
             "pageSize rules plus the appliance's pages metadata; it never walks the "
             "collection automatically. page_size defaults to 10. Filter by name with "
-            "nameContains or nameNotEquals (mutually exclusive). Each rule carries its "
-            "1-based evaluation position, derived from the page offset and its index in the "
-            "returned page, and its ipFamily. WAF rules are out of scope: they are omitted "
-            "and counted in wafRulesSkipped (always 0 for IPv6, which has no WAF variant). "
+            "nameContains or nameNotEquals (mutually exclusive). An unfiltered list reports "
+            "each rule's 1-based evaluation position, derived from the page offset and its "
+            "index in the returned page, and its ipFamily; a filtered list reports "
+            "position=null because its order is the filtered sequence, not the rule base's "
+            "evaluation order. WAF rules are out of scope: they are omitted and counted in "
+            "wafRulesSkipped (always 0 for IPv6, which has no WAF variant). "
+            "view selects the projection: 'full' (default) returns the complete bounded "
+            "rule; 'summary' returns a small triage projection per rule -- id, name, "
+            "position, ipFamily, enabled, action, logTraffic, the source/destination zone, "
+            "network and service references, schedule and requiresAuthentication -- which "
+            "is for scanning a rule base, so read a rule with firewall_rule_get before "
+            "mutating or cloning it. include is rejected with view='summary'. "
             "include is opt-in: pass ['security_features'] to add each rule's "
             "securityFeatures (IPS, web, application, TLS decryption, zero-day, email and "
             "QoS policies), userAuthentication and exclusions. Omit it for the compact "
@@ -586,7 +630,14 @@ def register_firewall_tools(server: MCPServer[AppContext], *, read_only: bool) -
     async def firewall_rule_list(
         request: ListFirewallRulesInput, ctx: Context[AppContext]
     ) -> ListFirewallRulesOutput:
-        return await FirewallRuleAdapter.from_context(ctx).list_rules(request)
+        output = await FirewallRuleAdapter.from_context(ctx).list_rules(request)
+        if request.view == "summary":
+            return ListFirewallRuleSummariesOutput(
+                items=[FirewallRuleSummary.from_rule(item) for item in output.items],
+                pages=output.pages,
+                wafRulesSkipped=output.wafRulesSkipped,
+            )
+        return output
 
     @register_tool(
         server,
