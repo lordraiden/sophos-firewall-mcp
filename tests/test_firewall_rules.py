@@ -974,6 +974,261 @@ async def test_clone_requires_a_position(router: Any) -> None:
     assert router.calls == []
 
 
+# -- Opt-in security posture projection (#93) ------------------------------------------
+
+#: A complete appliance security posture, in the contract's wire names.
+SECURITY_FEATURES = {
+    "applicationBasedQosPolicy": False,
+    "applicationPolicy": {"name": "default-application"},
+    "blockQuicProtocol": False,
+    "decryptHTTPSWebProxyMode": True,
+    "ipsPolicy": {"name": "lan-protection"},
+    "scanFtp": False,
+    "scanHttpAndDecryptedHttps": True,
+    "scanWithNdrActiveThreatIntelligence": False,
+    "webCategoryBasedQosPolicy": False,
+    "webPolicy": {"name": "default-web"},
+    "webProxy": True,
+    "zeroDayProtection": True,
+}
+
+USER_AUTHENTICATION = {
+    "usersOrGroups": {"userGroups": [{"name": "employees"}]},
+    "excludeUsersFromAccounting": False,
+    "webAuthenticationForUnknownUsers": False,
+}
+
+EXCLUSIONS_IPV4 = {
+    "sourceZones": {"zones": [{"name": "lan"}]},
+    "destinationNetworks": {"ipv4Groups": [{"name": "wan-subnets"}]},
+    "servicesOrGroups": {"services": [{"name": "http"}]},
+}
+
+#: The members a default read must keep returning: exactly the 0.9.1 projection of a rule.
+DEFAULT_RULE_KEYS = {
+    "action",
+    "createdAt",
+    "description",
+    "destinationNetworks",
+    "destinationZones",
+    "enabled",
+    "id",
+    "ipFamily",
+    "logTraffic",
+    "name",
+    "position",
+    "ruleType",
+    "schedule",
+    "servicesOrGroups",
+    "sourceNetworks",
+    "sourceZones",
+    "updatedAt",
+}
+
+
+def security_posture(**overrides: Any) -> dict[str, Any]:
+    """The three opt-in members, merged over the IPv4 defaults."""
+    posture: dict[str, Any] = {
+        "securityFeatures": SECURITY_FEATURES,
+        "userAuthentication": USER_AUTHENTICATION,
+        "exclusions": EXCLUSIONS_IPV4,
+    }
+    posture.update(overrides)
+    return posture
+
+
+async def test_get_ipv4_includes_the_security_posture(router: Any) -> None:
+    route = router.get(IPV4_ITEM).mock(
+        return_value=httpx.Response(200, json=ipv4_rule(**security_posture()))
+    )
+
+    result = await call(
+        make_server(),
+        "firewall_rule_get",
+        {"idOrName": "allow-lan-to-wan", "include": ["security_features"]},
+    )
+
+    assert result.is_error is False
+    # The projection is a read option only: it is never sent to the appliance.
+    assert dict(route.calls.last.request.url.params) == {}
+    output = result.structured_content
+    assert output["securityFeatures"]["ipsPolicy"] == {"name": "lan-protection"}
+    assert output["securityFeatures"]["webPolicy"] == {"name": "default-web"}
+    assert output["securityFeatures"]["decryptHTTPSWebProxyMode"] is True
+    assert output["securityFeatures"]["scanFtp"] is False
+    assert output["userAuthentication"]["usersOrGroups"] == {
+        "userGroups": [{"name": "employees"}],
+    }
+    assert output["exclusions"]["sourceZones"]["zones"] == [{"name": "lan"}]
+    assert output["exclusions"]["destinationNetworks"]["ipv4Groups"] == [{"name": "wan-subnets"}]
+    assert output["exclusions"]["servicesOrGroups"]["services"] == [{"name": "http"}]
+
+
+async def test_get_ipv6_includes_the_security_posture(router: Any) -> None:
+    router.get(IPV6_ITEM).mock(
+        return_value=httpx.Response(
+            200,
+            json=ipv6_rule(
+                **security_posture(
+                    securityFeatures={
+                        key: value for key, value in SECURITY_FEATURES.items() if key != "scanFtp"
+                    },
+                    exclusions={
+                        "destinationNetworks": {"ipv6Groups": [{"name": "WAN-IPV6"}]},
+                    },
+                )
+            ),
+        )
+    )
+
+    result = await call(
+        make_server(),
+        "firewall_rule_get",
+        {"idOrName": "allow-lan-to-wan-v6", "include": ["security_features"]},
+        family="ipv6",
+    )
+
+    assert result.is_error is False
+    output = result.structured_content
+    assert output["securityFeatures"]["ipsPolicy"] == {"name": "lan-protection"}
+    # The IPv6 contract has no scanFtp, so the member is absent rather than false.
+    assert "scanFtp" not in output["securityFeatures"]
+    assert output["exclusions"]["destinationNetworks"]["ipv6Groups"] == [{"name": "WAN-IPV6"}]
+    assert "ipv4Groups" not in output["exclusions"]["destinationNetworks"]
+
+
+async def test_get_default_projection_omits_the_security_posture(router: Any) -> None:
+    router.get(IPV4_ITEM).mock(
+        return_value=httpx.Response(200, json=ipv4_rule(**security_posture()))
+    )
+
+    result = await call(make_server(), "firewall_rule_get", {"idOrName": "allow-lan-to-wan"})
+
+    assert result.is_error is False
+    output = result.structured_content
+    # Byte-identical to 0.9.1: the security members are parsed but not projected.
+    assert set(output) == DEFAULT_RULE_KEYS
+    assert "securityFeatures" not in output
+    assert "userAuthentication" not in output
+    assert "exclusions" not in output
+
+
+async def test_list_includes_the_security_posture_per_rule(router: Any) -> None:
+    route = router.get(IPV4_COLLECTION).mock(
+        return_value=httpx.Response(
+            200, json=page([ipv4_rule(**security_posture()), ipv4_rule(name="second-rule")])
+        )
+    )
+
+    result = await call(
+        make_server(),
+        "firewall_rule_list",
+        {"include": ["security_features"]},
+    )
+
+    assert result.is_error is False
+    # A read option is not a contract query parameter.
+    assert "include" not in query_of(route)
+    items = result.structured_content["items"]
+    assert items[0]["securityFeatures"]["zeroDayProtection"] is True
+    assert items[0]["userAuthentication"]["usersOrGroups"]["userGroups"] == [{"name": "employees"}]
+    assert items[0]["exclusions"]["servicesOrGroups"]["services"] == [{"name": "http"}]
+    # A rule whose payload omits the posture keeps the compact shape.
+    assert set(items[1]) == DEFAULT_RULE_KEYS
+
+
+async def test_list_default_projection_omits_the_security_posture(router: Any) -> None:
+    router.get(IPV4_COLLECTION).mock(
+        return_value=httpx.Response(200, json=page([ipv4_rule(**security_posture())]))
+    )
+
+    result = await call(make_server(), "firewall_rule_list", {"page": 1})
+
+    assert result.is_error is False
+    item = result.structured_content["items"][0]
+    assert set(item) == DEFAULT_RULE_KEYS
+
+
+async def test_security_posture_round_trips_from_write_to_read(router: Any) -> None:
+    """The verification use case: write the posture, then read it back and compare."""
+    payload = ipv4_rule(**security_posture())
+    patch_route = router.patch(IPV4_ITEM).mock(return_value=httpx.Response(200, json=payload))
+    router.get(IPV4_ITEM).mock(return_value=httpx.Response(200, json=payload))
+    server = make_server()
+
+    written = await call(
+        server,
+        "firewall_rule_update",
+        {
+            "idOrName": "allow-lan-to-wan",
+            **security_posture(),
+        },
+    )
+
+    assert written.is_error is False
+    body = body_of(patch_route)
+    # The update sends the posture unchanged; a read does not accept it as an option.
+    assert body["securityFeatures"]["ipsPolicy"] == {"name": "lan-protection"}
+    assert body["userAuthentication"]["usersOrGroups"] == {"userGroups": [{"name": "employees"}]}
+    assert "include" not in body
+
+    read_back = await call(
+        server,
+        "firewall_rule_get",
+        {"idOrName": "allow-lan-to-wan", "include": ["security_features"]},
+    )
+
+    assert read_back.is_error is False
+    output = read_back.structured_content
+    assert output["securityFeatures"]["ipsPolicy"] == body["securityFeatures"]["ipsPolicy"]
+    assert (
+        output["securityFeatures"]["zeroDayProtection"]
+        == body["securityFeatures"]["zeroDayProtection"]
+    )
+    assert output["userAuthentication"]["webAuthenticationForUnknownUsers"] is False
+    assert (
+        output["exclusions"]["destinationNetworks"]["ipv4Groups"]
+        == body["exclusions"]["destinationNetworks"]["ipv4Groups"]
+    )
+
+
+async def test_security_projection_tolerates_an_absent_or_partial_payload(router: Any) -> None:
+    router.get(IPV4_ITEM).mock(
+        return_value=httpx.Response(
+            200,
+            json=ipv4_rule(
+                securityFeatures={"ipsPolicy": {"name": "lan-protection"}},
+                userAuthentication={"usersOrGroups": {"any": True}},
+            ),
+        )
+    )
+
+    result = await call(
+        make_server(),
+        "firewall_rule_get",
+        {"idOrName": "allow-lan-to-wan", "include": ["security_features"]},
+    )
+
+    assert result.is_error is False
+    output = result.structured_content
+    # Only the members the appliance returned are echoed: a missing flag is not "off".
+    assert output["securityFeatures"] == {"ipsPolicy": {"name": "lan-protection"}}
+    assert output["userAuthentication"]["usersOrGroups"] == {"any": True}
+    # The payload carried no exclusions, so the member is absent, never "no exclusions".
+    assert "exclusions" not in output
+
+
+async def test_include_rejects_an_unknown_member_before_any_request(router: Any) -> None:
+    result = await call(
+        make_server(),
+        "firewall_rule_get",
+        {"idOrName": "allow-lan-to-wan", "include": ["secrets"]},
+    )
+
+    assert result.is_error is True
+    assert router.calls == []
+
+
 # -- Registry, annotations and schemas -------------------------------------------------
 
 
@@ -1309,11 +1564,14 @@ def _wire_names(model: type[BaseModel]) -> set[str]:
 
     ``ip_family`` is the MCP-only family selector: the adapter strips it before the body
     is sent, so it is not a wire member and the contract comparison excludes it.
+    ``include`` is the MCP-only projection selector of the two read tools: it chooses
+    whether the security posture is projected and is never sent to the appliance, so it is
+    excluded for the same reason.
     """
     return {
         field.serialization_alias or name
         for name, field in model.model_fields.items()
-        if name != "ip_family"
+        if name not in {"include", "ip_family"}
     }
 
 

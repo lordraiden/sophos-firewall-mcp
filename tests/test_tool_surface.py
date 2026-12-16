@@ -69,13 +69,13 @@ EXPECTED_EMPTY_INPUT_TOOL_COUNT = 7
 
 #: The published input surface, pinned: property occurrences at every depth and the number
 #: of distinct names. A change here means the input schema changed.
-EXPECTED_INPUT_PROPERTY_COUNT = 1322
-EXPECTED_INPUT_PROPERTY_NAME_COUNT = 166
+EXPECTED_INPUT_PROPERTY_COUNT = 1324
+EXPECTED_INPUT_PROPERTY_NAME_COUNT = 167
 
 #: The published output surface, pinned: property occurrences at every depth and the number
 #: of distinct names. A change here means the output schema changed.
-EXPECTED_OUTPUT_PROPERTY_COUNT = 3518
-EXPECTED_OUTPUT_PROPERTY_NAME_COUNT = 430
+EXPECTED_OUTPUT_PROPERTY_COUNT = 4034
+EXPECTED_OUTPUT_PROPERTY_NAME_COUNT = 447
 
 #: The complete mutation surface, pinned tool by tool as
 #: ``(destructiveHint, idempotentHint)``. The table is the contract: a new mutation tool
@@ -875,8 +875,8 @@ async def test_every_published_input_property_is_snake_case_at_every_depth() -> 
     in both conventions and passes.
 
     The counts are pinned deliberately. 105 of the 112 tools publish at least one input
-    property (the other 7 declare no parameters), and the walk reaches 1,322 property
-    occurrences over 166 distinct names, at every depth the schema nests. A change to any
+    property (the other 7 declare no parameters), and the walk reaches 1,324 property
+    occurrences over 167 distinct names, at every depth the schema nests. A change to any
     of those numbers means the published input surface changed and must be acknowledged
     here rather than silently shrinking the scan.
     """
@@ -925,7 +925,7 @@ async def test_every_published_output_property_is_camel_case_at_every_depth() ->
     lowercase word such as ``name`` or ``kind`` is identical in both conventions and passes.
 
     The counts are pinned deliberately. All 112 tools publish an object-rooted output
-    schema, and the walk reaches 3,518 property occurrences over 430 distinct names, at
+    schema, and the walk reaches 4,034 property occurrences over 447 distinct names, at
     every depth the schema nests. A change to any of those numbers means the published
     output surface changed and must be acknowledged here rather than silently shrinking the
     scan.

@@ -38,7 +38,7 @@ Contract decisions encoded here:
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Literal, Self, Union
+from typing import Annotated, Any, Literal, Self, Union
 
 from pydantic import (
     AfterValidator,
@@ -46,7 +46,9 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     field_serializer,
+    model_serializer,
     model_validator,
 )
 
@@ -75,10 +77,12 @@ __all__ = [
     "ExclusionZones",
     "ExclusionsIpv4",
     "ExclusionsIpv6",
+    "ExclusionsOutput",
     "FirewallAction",
     "FirewallRuleOutput",
     "GetFirewallRuleInput",
     "HeartbeatEndpoint",
+    "IncludeOption",
     "Ipv4NetworkMatchOutput",
     "Ipv4Networks",
     "Ipv6NetworkMatchOutput",
@@ -94,6 +98,7 @@ __all__ = [
     "RulePosition",
     "SecurityFeaturesIpv4",
     "SecurityFeaturesIpv6",
+    "SecurityFeaturesOutput",
     "SelectedUsers",
     "ServiceMatchOutput",
     "Services",
@@ -103,6 +108,8 @@ __all__ = [
     "UpdateFirewallRuleIpv4Input",
     "UpdateFirewallRuleIpv6Input",
     "UserAuthentication",
+    "UserAuthenticationOutput",
+    "UsersOrGroupsOutput",
     "ZoneMatch",
     "ZoneMatchOutput",
     "ZoneName",
@@ -147,6 +154,11 @@ RulePosition = Literal["after", "before", "bottom", "top"]
 
 #: The documented firewall actions.
 FirewallAction = Literal["accept", "drop", "reject"]
+
+#: An optional output member a read may request. The security posture (security features,
+#: user authentication and exclusions) is opt-in: it is parsed from every payload but
+#: projected only when the caller asks for it, so the default catalog stays compact.
+IncludeOption = Literal["security_features"]
 
 #: The API's full 64-value DSCP marking enum (``qos.dscpMarking``).
 DscpMarking = Literal[
@@ -1001,6 +1013,10 @@ class ListFirewallRulesInput(_ClosedModel):
     ``page_size`` defaults to 10: a firewall rule is a large object (the tested
     appliance's 48-rule base is ~70 KB of JSON), so a default call must stay small and the
     caller raises the page size explicitly when it wants a bigger page.
+
+    ``include`` is opt-in: the security posture (``securityFeatures``,
+    ``userAuthentication`` and ``exclusions``) is projected per rule only when it names
+    ``"security_features"``, so the default response stays the compact 0.9.1 shape.
     """
 
     ip_family: IpFamily
@@ -1043,6 +1059,14 @@ class ListFirewallRulesInput(_ClosedModel):
         validation_alias=AliasChoices("name_not_equals", "nameNotEquals"),
         serialization_alias="nameNotEquals",
     )
+    include: list[IncludeOption] = Field(
+        default_factory=list,
+        description=(
+            "Optional output members to add per rule. 'security_features' adds "
+            "securityFeatures, userAuthentication and exclusions (security posture). Omit "
+            "for the compact projection: null/absent means 'not returned', never 'disabled'."
+        ),
+    )
 
     @model_validator(mode="after")
     def _check_name_filters(self) -> Self:
@@ -1054,12 +1078,25 @@ class ListFirewallRulesInput(_ClosedModel):
 
 
 class GetFirewallRuleInput(_ClosedModel):
-    """Read one firewall rule by id or name (``getFirewallRuleIpv4/Ipv6``)."""
+    """Read one firewall rule by id or name (``getFirewallRuleIpv4/Ipv6``).
+
+    ``include`` is opt-in: the security posture (``securityFeatures``,
+    ``userAuthentication`` and ``exclusions``) is projected only when it names
+    ``"security_features"``, so the default response stays the compact 0.9.1 shape.
+    """
 
     ip_family: IpFamily
     id_or_name: ObjectNameOrId = Field(
         validation_alias=AliasChoices("id_or_name", "idOrName"),
         serialization_alias="idOrName",
+    )
+    include: list[IncludeOption] = Field(
+        default_factory=list,
+        description=(
+            "Optional output members to add. 'security_features' adds securityFeatures, "
+            "userAuthentication and exclusions (security posture). Omit for the compact "
+            "projection: null/absent means 'not returned', never 'disabled'."
+        ),
     )
 
 
@@ -1174,6 +1211,98 @@ class ServiceMatchOutput(_WireModel):
     serviceGroups: list[ObjectRef] = Field(default_factory=list)
 
 
+#: The security-posture projections below are opt-in: the adapter parses them from every
+#: payload but nulls them out unless the request's ``include`` names
+#: ``"security_features"``. They follow the same bounded-projection conventions as the
+#: match outputs; ``None`` means "not returned", never "disabled". The flags and policy
+#: references are ``None`` rather than ``False`` when the payload omits them, so a partial
+#: payload is never read as a deliberate "off".
+
+
+class _OptInWireModel(_WireModel):
+    """Base for the opt-in security-posture projections.
+
+    The sections are absent as a whole unless the caller asked for them, so an
+    unset member inside them is noise: the appliance did not return it. A member that is
+    ``None``, or an empty selection list, is therefore omitted from the JSON instead of
+    published as ``null``/``[]``. A ``False`` flag is kept: it is a real "off", not a
+    missing value.
+    """
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_members(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        return {
+            key: value
+            for key, value in data.items()
+            if value is not None and not (isinstance(value, list) and not value)
+        }
+
+
+class SecurityFeaturesOutput(_OptInWireModel):
+    """A rule's security-feature flags and policy references.
+
+    One projection serves both IP families: the IPv6 contract has no ``scanFtp``, so the
+    member is ``None`` on an IPv6 rule rather than absent from the shape. A family union
+    would publish a second, near-identical schema for no disambiguating member, so the
+    projection is deliberately family-neutral.
+    """
+
+    applicationBasedQosPolicy: bool | None = None
+    applicationPolicy: ObjectRef | None = None
+    blockQuicProtocol: bool | None = None
+    decryptHTTPSWebProxyMode: bool | None = None
+    ipsPolicy: ObjectRef | None = None
+    scanFtp: bool | None = None
+    scanHttpAndDecryptedHttps: bool | None = None
+    scanWithNdrActiveThreatIntelligence: bool | None = None
+    webCategoryBasedQosPolicy: bool | None = None
+    webPolicy: ObjectRef | None = None
+    webProxy: bool | None = None
+    zeroDayProtection: bool | None = None
+
+
+class UsersOrGroupsOutput(_OptInWireModel):
+    """The ``usersOrGroups`` selection: ``any`` plus the selected user references.
+
+    ``any`` is ``true`` for the any-user selection and ``false`` (with the lists filled)
+    for an explicit selection. ``None`` means the payload did not carry the member.
+    """
+
+    any: bool | None = None
+    users: list[ObjectRef] = Field(default_factory=list)
+    userGroups: list[ObjectRef] = Field(default_factory=list)
+
+
+class UserAuthenticationOutput(_OptInWireModel):
+    """A rule's user-authentication settings.
+
+    A present ``usersOrGroups`` (either the any-user selection or an explicit one) means
+    the rule is conditional on who the traffic comes from, which is why it makes the rule
+    indeterminate for a flow the analysis cannot attribute to a user.
+    """
+
+    usersOrGroups: UsersOrGroupsOutput | None = None
+    excludeUsersFromAccounting: bool | None = None
+    webAuthenticationForUnknownUsers: bool | None = None
+
+
+class ExclusionsOutput(_OptInWireModel):
+    """A rule's exclusions: traffic that matches the rule but is excluded from it.
+
+    The members keep the rule's own match projections, so an exclusion reads exactly like
+    the criterion it narrows, and the network members are the same IPv4/IPv6 family union
+    the rule's own networks use. An exclusion is always an explicit selection, so the
+    projected ``any`` is ``false`` and never the appliance's "all" keyword.
+    """
+
+    sourceZones: ZoneMatchOutput | None = None
+    destinationZones: ZoneMatchOutput | None = None
+    sourceNetworks: Ipv4NetworkMatchOutput | Ipv6NetworkMatchOutput | None = None
+    destinationNetworks: Ipv4NetworkMatchOutput | Ipv6NetworkMatchOutput | None = None
+    servicesOrGroups: ServiceMatchOutput | None = None
+
+
 class FirewallRuleOutputBase(_WireModel):
     """The bounded projection every firewall-rule tool returns.
 
@@ -1188,6 +1317,13 @@ class FirewallRuleOutputBase(_WireModel):
     derive it, from the page offset and the item's index in the returned page. It is
     therefore never invented for a single object: ``null`` means "not derivable here",
     not "first rule".
+
+    ``securityFeatures``, ``userAuthentication`` and ``exclusions`` carry the rule's
+    security posture and are **opt-in**: the adapter parses them from every payload but
+    reports them only when the read requested ``include: ["security_features"]``. They are
+    ``None`` on a default read, which means "not returned", never "disabled": a client
+    that does not ask keeps exactly the compact projection it had before the option
+    existed. They are also ``None`` when the appliance omits the member.
     """
 
     id: str | None = None
@@ -1210,8 +1346,47 @@ class FirewallRuleOutputBase(_WireModel):
     sourceZones: ZoneMatchOutput | None = None
     destinationZones: ZoneMatchOutput | None = None
     servicesOrGroups: ServiceMatchOutput | None = None
+    securityFeatures: SecurityFeaturesOutput | None = Field(
+        default=None,
+        description=(
+            "Security posture: only when include names 'security_features'. Null means not "
+            "returned, never disabled."
+        ),
+    )
+    userAuthentication: UserAuthenticationOutput | None = Field(
+        default=None,
+        description=(
+            "User-authentication settings: only when include names 'security_features'. "
+            "Null means not returned."
+        ),
+    )
+    exclusions: ExclusionsOutput | None = Field(
+        default=None,
+        description=(
+            "Traffic the rule excludes: only when include names 'security_features'. Null "
+            "means not returned."
+        ),
+    )
     createdAt: datetime | None = None
     updatedAt: datetime | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_an_absent_security_posture(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        """Drop the opt-in members when they are ``None``.
+
+        The tool runtime serializes a result without ``exclude_none``, so a ``None`` member
+        would reach the client as an explicit ``null`` key. The three security members are
+        a read option: a default read must return exactly the keys it returned before the
+        option existed, so an absent posture is omitted rather than published as null.
+        ``None`` therefore means "not returned here", never "disabled".
+        """
+        data: dict[str, Any] = handler(self)
+        for member in ("securityFeatures", "userAuthentication", "exclusions"):
+            if data.get(member) is None:
+                data.pop(member, None)
+        return data
 
 
 class FirewallRuleOutput(FirewallRuleOutputBase):

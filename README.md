@@ -300,7 +300,7 @@ A **no-argument read** — the tool publishes no properties, so `arguments` is e
 ```
 
 A **paginated list** — `firewall_rule_list` publishes `ip_family`, `page`, `page_size`,
-`page_total`, `name_contains` and `name_not_equals`:
+`page_total`, `name_contains`, `name_not_equals` and the opt-in `include`:
 
 ```json
 {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
@@ -332,6 +332,36 @@ collection: 'ipv4' or 'ipv6'. Required: the two collections are separate, so the
 inferred."* — on the 32 tools that require it and on the union variants, so the argument reads the
 same everywhere. The three audit composites keep their own optional description, where omitting the
 field means "all families" (`find_object_usage` also accepts `fqdn`).
+
+### Verifying a written rule's security posture
+
+`firewall_rule_get` and `firewall_rule_list` take an optional `include` list. Passing
+`include: ["security_features"]` adds the rule's security posture to every returned rule:
+
+- `securityFeatures` — the IPS, web, application, TLS-decryption, zero-day, email-scanning and QoS
+  policies and flags;
+- `userAuthentication` — the user/user-group selection and its two flags;
+- `exclusions` — the zones, networks and services the rule excludes.
+
+```json
+{"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+ "params": {"name": "firewall_rule_get",
+            "arguments": {"ip_family": "ipv4", "id_or_name": "Allow LAN to WAN",
+                          "include": ["security_features"]}}}
+```
+
+This is the verification path for a write. `firewall_rule_create` and `firewall_rule_update` accept
+the same members, so you can write a rule and read it back to confirm the applied posture — the IPS
+and web policies, TLS decryption, the user-authentication requirement and the exclusions — instead
+of opening the Web Admin Console. `firewall_rule_list` honours the option per rule, so a whole page
+can be checked in one call.
+
+The projection is **opt-in** so the default response and the published catalog stay compact: without
+`include` the three members are absent, and an absent member always means **not returned**, never
+"disabled" — `false` is a deliberate off, `null`/absent is a missing answer. The read's `include` is
+a tool-side selector and is never sent to the appliance. The two audit tools do not request it;
+`explain_connectivity` reads the schedule, user authentication and exclusions it needs for its own
+verdict.
 
 ### Read one of `content` / `structuredContent`, not both
 
