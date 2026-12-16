@@ -60,11 +60,12 @@ one would make redaction a review problem instead of a structural property.
 
 What is *not* recorded
 ----------------------
-A call the MCP SDK rejects **before** the handler runs, for a reason other than the gate's
-own decision -- a transport with no back channel for the question, or a rejected multi-round
-resume state -- produces no record, because the audit wrapper only wraps the handler. The
-gate's own fail-closed decision *is* recorded (``outcome: "refused"``) by
-:func:`~sophos_firewall_mcp.tools.confirmations.high_risk_confirmation`.
+A call the MCP SDK rejects **before** the handler runs produces no record, because the audit
+wrapper only wraps the handler. That covers arguments that fail the published schema, a
+transport with no back channel for the question, and a rejected multi-round resume state.
+The gate's own fail-closed decision *is* recorded (``outcome: "refused"``) by
+:func:`~sophos_firewall_mcp.tools.confirmations.high_risk_confirmation`, because that
+decision is taken inside the resolver, which the wrapper cannot see.
 
 stdout
 ------

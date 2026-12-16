@@ -74,8 +74,8 @@ EXPECTED_INPUT_PROPERTY_NAME_COUNT = 166
 
 #: The published output surface, pinned: property occurrences at every depth and the number
 #: of distinct names. A change here means the output schema changed.
-EXPECTED_OUTPUT_PROPERTY_COUNT = 3518
-EXPECTED_OUTPUT_PROPERTY_NAME_COUNT = 430
+EXPECTED_OUTPUT_PROPERTY_COUNT = 3569
+EXPECTED_OUTPUT_PROPERTY_NAME_COUNT = 431
 
 #: The complete mutation surface, pinned tool by tool as
 #: ``(destructiveHint, idempotentHint)``. The table is the contract: a new mutation tool
