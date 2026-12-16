@@ -43,6 +43,30 @@ Measured on the commit that introduced the trim, against its parent:
 The output schemas were 60.0% of the payload and are now 49.2%. The tool count (112) and
 every tool name are unchanged.
 
+## The opt-in management domain
+
+`management` is opt-in and read-only, so an unset `SOPHOS_TOOL_DOMAINS` publishes exactly the default
+surface measured above. Selecting it adds 14 tools that read the appliance's management plane
+(local-service ACL exception rules, API and support access, administrators and access profiles,
+login protection and MFA, security and pattern updates, log destinations, DoS protection).
+
+The table below uses the same serialization and the same fixed dummy settings as
+`scripts/measure_catalog.py`. `measure_catalog.py` always builds the default surface, so the
+management rows were produced by the same measurement inline with
+`Settings(tool_domains=("management",))` and `Settings(tool_domains=(*TOOL_DOMAINS, "management"))`;
+the script itself is unchanged.
+
+| Surface | Tools | Input | Output | Descriptions | Envelope | Total wire line |
+|---|---:|---:|---:|---:|---:|---:|
+| Default (unset setting) | 112 | 191,630 | 242,915 | 38,489 | 21,021 | 494,055 |
+| `management` only | 14 | 4,429 | 16,789 | 5,369 | 2,545 | 29,132 |
+| Default + `management` | 126 | 196,059 | 259,704 | 43,858 | 23,463 | 523,084 |
+
+Adding the domain costs **29,029 bytes (+5.9%)** on top of the default surface; a management-only
+deployment loads **29,132 bytes** (about 7k tokens) instead of 494,055 (about 123k tokens). The
+default row is the total on the current commit; the before/after table above is the historical
+comparison measured on the commit that introduced the output-schema trim.
+
 ## What the trim removes
 
 The SDK derives each tool's `outputSchema` from its return annotation at registration.
@@ -120,5 +144,7 @@ The catalog is static for the process lifetime, so a client should:
 3. Use `SOPHOS_READ_ONLY_MODE=true` to publish 74 tools instead of 112 when the deployment
    only inspects.
 4. Use `SOPHOS_TOOL_DOMAINS` to publish only the domains the deployment needs.
+   `SOPHOS_TOOL_DOMAINS=management` publishes the 14 read-only management tools (29,132 bytes);
+   `SOPHOS_TOOL_DOMAINS=firewall,nat` publishes 14 tools.
 5. Read `sophos://conventions` and the analysis prompts instead of loading the whole
    catalog when the client only needs the calling convention or a workflow.
