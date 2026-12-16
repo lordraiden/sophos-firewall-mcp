@@ -376,7 +376,9 @@ table are in [`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md).
 The opt-in `management` domain is measured separately: adding it publishes **14 more tools** and
 **29,132 bytes** of catalog (4,429 input, 16,789 output, 5,369 descriptions, 2,545 envelope), so a
 management-only deployment loads about **7k tokens** instead of 123k. The numbers are recorded in
-[`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md).
+[`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md) and reproducible with
+`scripts/measure_catalog.py --domains management`. The default totals above are provisional as of
+the issue branch and are re-measured when the release is integrated.
 
 There is **no pagination cursor**: the pinned MCP SDK's `MCPServer` accepts
 `PaginatedRequestParams` and ignores it, and exposes no public hook to supply a page. The

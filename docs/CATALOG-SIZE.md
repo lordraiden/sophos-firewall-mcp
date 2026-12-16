@@ -12,6 +12,9 @@ the tools the way the wire does, and prints the four-way split:
 ```bash
 UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py
 UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py --json
+# one domain selection, validated by the same rules as SOPHOS_TOOL_DOMAINS:
+UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py --domains management
+UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py --domains firewall,nat,objects,users,network,audit,management
 ```
 
 The total is the raw JSON-RPC `tools/list` response line over STDIO, including the
@@ -50,22 +53,28 @@ surface measured above. Selecting it adds 14 tools that read the appliance's man
 (local-service ACL exception rules, API and support access, administrators and access profiles,
 login protection and MFA, security and pattern updates, log destinations, DoS protection).
 
-The table below uses the same serialization and the same fixed dummy settings as
-`scripts/measure_catalog.py`. `measure_catalog.py` always builds the default surface, so the
-management rows were produced by the same measurement inline with
-`Settings(tool_domains=("management",))` and `Settings(tool_domains=(*TOOL_DOMAINS, "management"))`;
-the script itself is unchanged.
+The table below is reproducible with the checked-in script. `--domains` normalises the
+selection through `validate_tool_domains` before building the server, so it measures exactly
+what `SOPHOS_TOOL_DOMAINS` would publish; omitting the option keeps the default surface:
+
+```bash
+UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py --domains management
+UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py --domains firewall,nat,objects,users,network,audit,management
+# add --json to either command for machine-readable output
+```
 
 | Surface | Tools | Input | Output | Descriptions | Envelope | Total wire line |
 |---|---:|---:|---:|---:|---:|---:|
-| Default (unset setting) | 112 | 191,630 | 242,915 | 38,489 | 21,021 | 494,055 |
+| Default (unset setting, provisional) | 112 | 191,630 | 242,915 | 38,489 | 21,021 | 494,055 |
 | `management` only | 14 | 4,429 | 16,789 | 5,369 | 2,545 | 29,132 |
 | Default + `management` | 126 | 196,059 | 259,704 | 43,858 | 23,463 | 523,084 |
 
 Adding the domain costs **29,029 bytes (+5.9%)** on top of the default surface; a management-only
 deployment loads **29,132 bytes** (about 7k tokens) instead of 494,055 (about 123k tokens). The
-default row is the total on the current commit; the before/after table above is the historical
-comparison measured on the commit that introduced the output-schema trim.
+default row is the total measured on the `feat/95-management-domain` branch and is **provisional**:
+other release workstreams change default schemas, so the integrated release re-measures it. The
+before/after table above is the historical comparison measured on the commit that introduced the
+output-schema trim.
 
 ## What the trim removes
 

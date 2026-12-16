@@ -39,6 +39,11 @@ from sophos_firewall_mcp.models.management import (
     MfaSettingsOutput,
     SecurityUpdateOutput,
 )
+from sophos_firewall_mcp.resources import (
+    ALL_READ_ONLY_TOOL_COUNT,
+    ALL_TOOL_COUNT,
+    OPT_IN_TOOL_COUNT,
+)
 from sophos_firewall_mcp.server import create_server
 from sophos_firewall_mcp.tools.management import register_management_tools
 
@@ -927,3 +932,149 @@ async def test_a_schema_mismatch_is_sanitized(router: Any) -> None:
     text = result.content[0].text
     assert "does not match the documented schema" in text
     assert "not-a-boolean" not in text
+
+
+# -- Surface text for opt-in selections ------------------------------------------------
+#
+# The resources and the server instructions describe the process, not the catalog. An
+# opt-in selection must use the seven-domain / 126-tool denominator and must never read
+# "1 of the 6" or "14 of the 112"; the default six keep their existing wording.
+
+SURFACE_URIS: tuple[str, ...] = (
+    "sophos://api/surface",
+    "sophos://coverage",
+    "sophos://read-only-policy",
+    "sophos://conventions",
+)
+
+
+def selection_server(domains: tuple[str, ...] | None, *, read_only: bool = False) -> Any:
+    return create_server(
+        Settings(
+            host=HOST,
+            api_key=KEY,
+            verify_ssl=False,
+            timeout=5.0,
+            read_only_mode=read_only,
+            tool_domains=domains,
+        )
+    )
+
+
+async def selection_text(
+    domains: tuple[str, ...] | None, *, read_only: bool = False
+) -> tuple[Any, dict[str, str]]:
+    server = selection_server(domains, read_only=read_only)
+    contents = {uri: (await server.read_resource(uri))[0].content for uri in SURFACE_URIS}
+    return server, contents
+
+
+def test_the_opt_in_catalog_constants_are_consistent() -> None:
+    assert OPT_IN_TOOL_COUNT == 14
+    assert ALL_TOOL_COUNT == 126
+    assert ALL_READ_ONLY_TOOL_COUNT == 88
+
+
+async def test_the_default_surface_text_is_unchanged() -> None:
+    """Six default domains keep the pre-existing six-domain / 112-tool wording."""
+    server, contents = await selection_text(None)
+
+    assert (
+        "All 6 domains are enabled (firewall, nat, objects, users, network and audit): "
+        "112 tools (74 read-only, 38 mutations)." in contents["sophos://coverage"]
+    )
+    assert (
+        "| Domains enabled in this process | firewall, nat, objects, users, network and audit "
+        "(all 6) |" in contents["sophos://api/surface"]
+    )
+    assert "`tools/list` is one page of 112 tools (~494KB)" in contents["sophos://conventions"]
+    assert "All 6 domains are enabled" in contents["sophos://read-only-policy"]
+
+
+async def test_the_all_seven_surface_text_says_all_seven() -> None:
+    server, contents = await selection_text(
+        ("firewall", "nat", "objects", "users", "network", "audit", "management")
+    )
+
+    expected = (
+        "All 7 domains are enabled (firewall, nat, objects, users, network, audit and "
+        "management): 126 tools (88 read-only, 38 mutations)."
+    )
+    assert expected in contents["sophos://coverage"]
+    assert expected in (server.instructions or "")
+    surface = contents["sophos://api/surface"]
+    assert (
+        "| Domains enabled in this process | firewall, nat, objects, users, network, audit and management (all 7) |"
+        in surface
+    )
+    assert "| Tools registered in this process | 126 (88 read-only, 38 mutations) |" in surface
+    assert "| Operations exposed as tools | 165 |" in surface
+    assert "| One-to-one tools over those operations | 121 |" in surface
+    coverage = contents["sophos://coverage"]
+    assert "published as 126 tools: 121 tools map one-to-one" in coverage
+    assert "| Management | 20 | 14 | read-only |" in coverage
+    assert (
+        "All 7 domains are enabled (firewall, nat, objects, users, network, audit and management)."
+        in contents["sophos://read-only-policy"]
+    )
+    assert "`tools/list` is one page of 126 tools" in contents["sophos://conventions"]
+
+
+async def test_a_management_only_surface_uses_the_seven_domain_denominator() -> None:
+    server, contents = await selection_text(("management",))
+
+    expected = (
+        "This process enables 1 of the 7 domains (management): 14 of the 126 catalog tools "
+        "(14 read-only, 0 mutations). The firewall, nat, objects, users, network and audit "
+        "domains are not enabled, so those tools are not registered."
+    )
+    assert expected in contents["sophos://coverage"]
+    assert expected in (server.instructions or "")
+    surface = contents["sophos://api/surface"]
+    assert "| Domains enabled in this process | management (1 of 7) |" in surface
+    assert "| Tools registered in this process | 14 (14 read-only, 0 mutations) |" in surface
+    policy = contents["sophos://read-only-policy"]
+    assert (
+        "This process enables 1 of the 7 domains (management); the firewall, nat, objects, "
+        "users, network and audit domains are not registered." in policy
+    )
+    assert (
+        "Read-only mode is **disabled** in this process: all 14 tools are registered and\n"
+        "none of them mutates the appliance" in policy
+    )
+    assert "Publishes the 14 read-only management tools" in policy
+    assert "`tools/list` is one page of 14 tools" in contents["sophos://conventions"]
+    for text in contents.values():
+        assert "1 of the 6" not in text
+        assert "14 of the 112" not in text
+        assert "management domains are not enabled" not in text
+    assert "1 of the 6" not in (server.instructions or "")
+    assert "14 of the 112" not in (server.instructions or "")
+
+
+async def test_a_two_domain_mix_with_management_uses_the_seven_domain_denominator() -> None:
+    _, contents = await selection_text(("firewall", "management"))
+
+    expected = (
+        "This process enables 2 of the 7 domains (firewall and management): 22 of the 126 "
+        "catalog tools (16 read-only, 6 mutations). The nat, objects, users, network and "
+        "audit domains are not enabled, so those tools are not registered."
+    )
+    assert expected in contents["sophos://coverage"]
+    assert (
+        "| Domains enabled in this process | firewall and management (2 of 7) |"
+        in contents["sophos://api/surface"]
+    )
+
+
+async def test_the_label_management_is_never_reported_as_disabled() -> None:
+    """The opt-in domain is optional: an unselected one is not "not enabled" in the list."""
+    _, contents = await selection_text(("firewall", "nat"))
+
+    summary = next(
+        line
+        for line in contents["sophos://coverage"].splitlines()
+        if line.startswith("This process enables 2 of the 6 domains (firewall and nat)")
+    )
+    assert "The objects, users, network and audit domains are not enabled" in summary
+    assert "management" not in summary
