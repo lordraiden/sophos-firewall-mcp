@@ -15,6 +15,9 @@ Transport policy (ADR-001 §9):
 * reads retry at most twice, only for connect/read timeouts and 502/503/504, with jittered
   exponential backoff; writes are never retried and surface
   :class:`~sophos_firewall_mcp.errors.SophosAmbiguousWriteError` instead;
+* when ``SOPHOS_READ_ONLY_MODE`` is enabled the transport refuses every POST, PATCH and
+  DELETE with :class:`~sophos_firewall_mcp.errors.SophosReadOnlyError` before building the
+  request, so read-only mode does not depend on the registration layer alone;
 * at most :attr:`~sophos_firewall_mcp.config.Settings.max_concurrency` requests are in flight at
   once (four by default, ``SOPHOS_MAX_CONCURRENCY`` to change it), so a model that fans out cannot
   turn one tool call per connection into a burst against the appliance. This is a **concurrency**
@@ -40,6 +43,7 @@ from .errors import (
     SophosAuthError,
     SophosConflictError,
     SophosNotFoundError,
+    SophosReadOnlyError,
     SophosTransportError,
     SophosValidationError,
 )
@@ -76,6 +80,9 @@ def reset_last_http_status() -> None:
 
 #: Methods that carry a JSON request body and therefore a ``Content-Type`` header.
 _JSON_BODY_METHODS = frozenset({"POST", "PATCH"})
+
+#: Methods the read-only transport refuses outright (``SOPHOS_READ_ONLY_MODE``).
+_WRITE_METHODS = frozenset({"POST", "PATCH", "DELETE"})
 
 #: Statuses that are worth retrying for an idempotent read.
 _RETRYABLE_STATUSES = frozenset({502, 503, 504})
@@ -174,6 +181,7 @@ class SophosRestClient:
         self._settings = settings
         self._api_key = settings.api_key.get_secret_value()
         self._base_url = settings.base_url
+        self._read_only = settings.read_only_mode
         self._closed = False
         # Created here, not lazily: since Python 3.10 a Semaphore binds to the running loop on first
         # use, so constructing the client outside a loop is safe and the bound is fixed at startup.
@@ -197,6 +205,11 @@ class SophosRestClient:
     def max_concurrency(self) -> int:
         """Maximum number of requests this client keeps in flight at once."""
         return self._settings.max_concurrency
+
+    @property
+    def read_only(self) -> bool:
+        """Whether this client refuses every write locally (``SOPHOS_READ_ONLY_MODE``)."""
+        return self._read_only
 
     # -- Public interface -----------------------------------------------------
 
@@ -362,6 +375,16 @@ class SophosRestClient:
         params: Mapping[str, Any] | None = None,
         body: Any = _NO_BODY,
     ) -> httpx.Response:
+        # Second defence layer: a mutation never leaves the process in read-only mode, even if a
+        # caller built its own client or a mutation tool was somehow registered anyway. The check
+        # runs before the URL and the request are built, so nothing reaches the appliance.
+        if self._read_only and method in _WRITE_METHODS:
+            raise SophosReadOnlyError(
+                f"{method} {path} refused: SOPHOS_READ_ONLY_MODE is enabled, so the transport "
+                "never sends writes",
+                method=method,
+                path=path,
+            )
         url = f"{self._base_url}{path}"
         request_headers = (
             {"Content-Type": "application/json"} if method in _JSON_BODY_METHODS else None

@@ -237,7 +237,7 @@ Generated: 3,226 documented non-2xx responses share the single envelope schema f
 Global HTTP Bearer (`bearerFormat: API key`); no operation overrides it.
 
 - Effective authorization comes from the Sophos administrator profile associated with the API key; the MCP tool surface is not an authorization boundary.
-- Live tests use a dedicated read-only administrator and never attempt writes.
+- Live tests force `SOPHOS_READ_ONLY_MODE=true` and never attempt writes. The lab key is not read-only (observed write-capable on 16 November 2026, `docs/live-evidence/api-write-capability-2026-11-16.md`), so safety comes from the forced mode and the transport guard, not from the credential.
 - Never expose or log the API key.
 
 ### 4.9 Live observations (15 November 2026)
@@ -252,7 +252,7 @@ Read-only smoke test against the lab appliance; full evidence in [`docs/live-evi
 | `page_zero` | `page=0` is accepted with 200 and `pages.current: 0` although the contract declares `minimum: 1`. | Validate `page >= 1` client-side; do not replicate the laxity. |
 | `error_envelopes` | Error envelopes are not uniform: JSON for 401/400 and resource 404, HTML for an unknown path, plain text for 405, HTML for PUT. | Sanitize and map per operation; never assume JSON. |
 | `firewall_rule_by_name` | `GET /firewall/rules/ipv4/{name}` works with the real name (spaces and dots, URL-encoded) and returns the full object. | Name-or-id path parameters are usable with names; still accept UUIDs. |
-| `read_only_key` | The lab key belongs to a dedicated `admin_mcp` administrator with the 'Read only Admin' profile (47 read-only permissions, inferred). No write was attempted. | Live tests stay read-only until the owner provides a write key and a disposable-object plan. |
+| `read_only_key` | The lab key was described as belonging to a dedicated `admin_mcp` administrator with the 'Read only Admin' profile (47 read-only permissions, inferred). That characterisation is withdrawn: on 16 November 2026 the same key created and deleted a disposable MAC address object through the Configuration REST API (`docs/live-evidence/api-write-capability-2026-11-16.md`). | Treat the lab key as write-capable. Live tests force `SOPHOS_READ_ONLY_MODE=true` and remain GET-only; any write coverage needs a disposable-object plan approved by the owner. |
 | `firmware_unknown` | The SFOS build is not exposed by the contract (`getSystemSettings` returns only hostname, loginDisclaimer and updatedAt). | Firmware compatibility remains unverified; live evidence must record the build when it becomes known. |
 | `phase3_live_run` | Phase-3 read-only run (2026-11-15, `SOPHOS_READ_ONLY_MODE=true`, GET only): the 98 read-only tools produced 74 PASS, 24 SKIP (the appliance holds no object of that kind) and 0 FAIL. The appliance model and API allowlist source are not exposed by the API and remain unknown. | Recorded in `docs/live-evidence/phase-3-live-matrix.md`; no write behaviour is claimed. The 54 mutation tools remain contract-tested only. |
 | `empty_builtin_address_lists` | `GET /network/addresses/ipv4\\|ipv6` returns `ipv4Addresses: []` / `ipv6Addresses: []` for the built-in `##ALL_RW`, `##ALL_IPSEC_RW` and `##ALL_SSLVPN_RW` objects, while the contract declares `minItems: 1`. | The output list models accept an empty list (documented deviation); the create/update input models keep `min_length=1`. Regression tests in `tests/test_live_deviations.py`. |

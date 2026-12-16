@@ -669,7 +669,10 @@ example.
 ## Read-only mode
 
 Set `SOPHOS_READ_ONLY_MODE=true` to register only the 74 read-only tools. Mutation tools are not
-registered at all, so a client cannot discover or call them. This is defence in depth, not the primary
+registered at all, so a client cannot discover or call them. Read-only mode is enforced at both
+layers: the registration layer never publishes a mutation tool, and the REST transport refuses every
+`POST`, `PATCH` and `DELETE` before the request is built (raising `SophosReadOnlyError`), so even a
+client constructed outside the registry cannot write. This is defence in depth, not the primary
 control: the API key's administrator profile is what actually authorizes a request. Use a read-only
 administrator profile for any deployment that only needs inspection.
 

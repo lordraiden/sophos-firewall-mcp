@@ -693,7 +693,7 @@ security:
   contract: "Global HTTP Bearer (`bearerFormat: API key`); no operation overrides it."
   rules:
     - "Effective authorization comes from the Sophos administrator profile associated with the API key; the MCP tool surface is not an authorization boundary."
-    - "Live tests use a dedicated read-only administrator and never attempt writes."
+    - "Live tests force `SOPHOS_READ_ONLY_MODE=true` and never attempt writes. The lab key is not read-only (observed write-capable on 16 November 2026, `docs/live-evidence/api-write-capability-2026-11-16.md`), so safety comes from the forced mode and the transport guard, not from the credential."
     - "Never expose or log the API key."
 
 # ---------------------------------------------------------------------------
@@ -726,10 +726,13 @@ live_observations:
     decision: "Name-or-id path parameters are usable with names; still accept UUIDs."
   - id: read_only_key
     statement: >-
-      The lab key belongs to a dedicated `admin_mcp` administrator with the
-      'Read only Admin' profile (47 read-only permissions, inferred). No write
-      was attempted.
-    decision: "Live tests stay read-only until the owner provides a write key and a disposable-object plan."
+      The lab key was described as belonging to a dedicated `admin_mcp`
+      administrator with the 'Read only Admin' profile (47 read-only
+      permissions, inferred). That characterisation is withdrawn: on
+      16 November 2026 the same key created and deleted a disposable MAC
+      address object through the Configuration REST API
+      (`docs/live-evidence/api-write-capability-2026-11-16.md`).
+    decision: "Treat the lab key as write-capable. Live tests force `SOPHOS_READ_ONLY_MODE=true` and remain GET-only; any write coverage needs a disposable-object plan approved by the owner."
   - id: firmware_unknown
     statement: "The SFOS build is not exposed by the contract (`getSystemSettings` returns only hostname, loginDisclaimer and updatedAt)."
     decision: "Firmware compatibility remains unverified; live evidence must record the build when it becomes known."
