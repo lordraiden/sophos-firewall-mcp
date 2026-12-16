@@ -52,6 +52,13 @@ from sophos_firewall_mcp.tools.sdk_compat import (
 # object, and ``sophos_firewall_mcp.tools`` is the package's stable import path.
 from sophos_firewall_mcp.tools.sdk_compat import _registered_tool  # noqa: F401
 
+# The opt-in management registrars are re-exported because this package is the stable import
+# path for every domain entry point. It is a deferred import: ``tools.management`` imports the
+# shared contract from this module, so importing it at the top of the module would be
+# circular. The default domain registrars stay in their own modules because the server
+# factory imports them by name.
+from sophos_firewall_mcp.tools.management import register_management_tools  # noqa: E402, F401
+
 __all__ = [
     "ADDITIVE_ANNOTATIONS",
     "CONFIRMATION_NOTE",
@@ -68,6 +75,7 @@ __all__ = [
     "destructive_confirmation",
     "high_risk_confirmation",
     "register_tool",
+    "register_management_tools",
     "registered_read_only_tool_names",
     "registered_tool_count",
     "registered_tool_names",

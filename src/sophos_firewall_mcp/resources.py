@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from sophos_firewall_mcp.config import API_PATH_PREFIX, TOOL_DOMAINS
+from sophos_firewall_mcp.config import ALL_TOOL_DOMAINS, API_PATH_PREFIX, TOOL_DOMAINS
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, keeps the mcp import out of this module
     from mcp.server.mcpserver import MCPServer
@@ -35,6 +35,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only, keeps the mcp import out of
     from sophos_firewall_mcp.context import AppContext
 
 __all__ = [
+    "ALL_READ_ONLY_TOOL_COUNT",
+    "ALL_TOOL_COUNT",
     "API_COMPONENT_SCHEMAS",
     "API_OPERATIONS",
     "API_OPERATIONS_BY_METHOD",
@@ -46,6 +48,9 @@ __all__ = [
     "COVERAGE_DOMAINS",
     "MUTATION_TOOL_COUNT",
     "NO_ARGUMENT_TOOLS",
+    "OPT_IN_OPERATION_COUNT",
+    "OPT_IN_READ_ONLY_TOOL_COUNT",
+    "OPT_IN_TOOL_COUNT",
     "READ_ONLY_TOOL_COUNT",
     "TOOL_MAP_COUNT",
     "TOTAL_TOOL_COUNT",
@@ -92,6 +97,20 @@ READ_ONLY_TOOL_COUNT = 74
 
 #: Tools that mutate the appliance; absent when read-only mode is on.
 MUTATION_TOOL_COUNT = TOTAL_TOOL_COUNT - READ_ONLY_TOOL_COUNT
+
+#: Tools of the opt-in, read-only ``management`` domain, and the operations they cover.
+#:
+#: The domain is not part of the default surface, so these counts are kept apart from
+#: :data:`TOTAL_TOOL_COUNT`: a process that does not select it publishes none of them.
+OPT_IN_TOOL_COUNT = 14
+OPT_IN_OPERATION_COUNT = 20
+OPT_IN_READ_ONLY_TOOL_COUNT = OPT_IN_TOOL_COUNT
+
+#: Tools published when the six default domains and the opt-in domain are all enabled.
+ALL_TOOL_COUNT = TOTAL_TOOL_COUNT + OPT_IN_TOOL_COUNT
+
+#: Read-only tools when every domain, including the opt-in one, is enabled.
+ALL_READ_ONLY_TOOL_COUNT = READ_ONLY_TOOL_COUNT + OPT_IN_READ_ONLY_TOOL_COUNT
 
 #: The five composite tools, named so the surface resource can list them.
 COMPOSITE_TOOLS: tuple[str, ...] = (
@@ -167,13 +186,54 @@ class SurfaceSummary(NamedTuple):
         return self.tool_count - self.read_only_tool_count
 
     @property
+    def management_enabled(self) -> bool:
+        """Whether this process enables the opt-in ``management`` domain."""
+        return "management" in self.domains
+
+    @property
     def is_full(self) -> bool:
-        """Whether every domain is enabled, so the surface is the complete catalog."""
+        """Whether all six default domains are enabled.
+
+        This is the default catalog, not the largest possible surface: the opt-in
+        ``management`` domain is outside it. The text of a full default surface is unchanged
+        from before the opt-in domain existed, so existing deployments read the same
+        document.
+        """
         return self.domains == TOOL_DOMAINS
 
     @property
+    def is_complete_catalog(self) -> bool:
+        """Whether every domain, default and opt-in, is enabled."""
+        return self.domains == ALL_TOOL_DOMAINS
+
+    @property
+    def catalog_domains(self) -> tuple[str, ...]:
+        """The domain identifiers the catalog this process supports declares.
+
+        A process that enables the opt-in domain supports seven domains (and 126 catalog
+        tools); every other process supports the six default domains (and 112 catalog
+        tools). The ratio in :meth:`enabled_summary` uses this denominator so a
+        management-only process never reads "1 of the 6" or "14 of the 112".
+        """
+        return ALL_TOOL_DOMAINS if self.management_enabled else TOOL_DOMAINS
+
+    @property
+    def catalog_domain_count(self) -> int:
+        """Number of domains in the catalog this process supports."""
+        return len(self.catalog_domains)
+
+    @property
+    def catalog_tool_count(self) -> int:
+        """Number of tools in the catalog this process supports."""
+        return ALL_TOOL_COUNT if self.management_enabled else TOTAL_TOOL_COUNT
+
+    @property
     def disabled_domains(self) -> tuple[str, ...]:
-        """The domains this process does not enable, in canonical order."""
+        """The *default* domains this process does not enable, in canonical order.
+
+        The opt-in domain is never listed as disabled: an unselected opt-in domain is
+        optional, not excluded, and a selected one is enabled.
+        """
         return tuple(name for name in TOOL_DOMAINS if name not in self.domains)
 
     def enabled_summary(self) -> str:
@@ -189,12 +249,18 @@ class SurfaceSummary(NamedTuple):
                 f"{self.tool_count} tools ({self.read_only_tool_count} read-only, "
                 f"{self.mutation_tool_count} mutations)."
             )
+        if self.is_complete_catalog:
+            return (
+                f"All {self.catalog_domain_count} domains are enabled "
+                f"({_join(self.catalog_domains)}): {self.tool_count} tools "
+                f"({self.read_only_tool_count} read-only, {self.mutation_tool_count} mutations)."
+            )
         disabled = self.disabled_domains
         return (
-            f"This process enables {len(self.domains)} of the {len(TOOL_DOMAINS)} domains "
-            f"({_join(self.domains)}): {self.tool_count} of the {TOTAL_TOOL_COUNT} catalog "
-            f"tools ({self.read_only_tool_count} read-only, {self.mutation_tool_count} "
-            f"mutations). The {_join(disabled)} "
+            f"This process enables {len(self.domains)} of the {self.catalog_domain_count} "
+            f"domains ({_join(self.domains)}): {self.tool_count} of the "
+            f"{self.catalog_tool_count} catalog tools ({self.read_only_tool_count} "
+            f"read-only, {self.mutation_tool_count} mutations). The {_join(disabled)} "
             f"{'domain is' if len(disabled) == 1 else 'domains are'} not enabled, so those "
             "tools are not registered."
         )
@@ -308,8 +374,15 @@ def _surface_document(surface: SurfaceSummary) -> str:
     domains_cell = (
         f"{_join(TOOL_DOMAINS)} (all {len(TOOL_DOMAINS)})"
         if surface.is_full
-        else f"{_join(surface.domains)} ({len(surface.domains)} of {len(TOOL_DOMAINS)})"
+        else (
+            f"{_join(ALL_TOOL_DOMAINS)} (all {len(ALL_TOOL_DOMAINS)})"
+            if surface.is_complete_catalog
+            else f"{_join(surface.domains)} ({len(surface.domains)} of "
+            f"{surface.catalog_domain_count})"
+        )
     )
+    opt_in_operations = OPT_IN_OPERATION_COUNT if surface.management_enabled else 0
+    opt_in_tools = OPT_IN_TOOL_COUNT if surface.management_enabled else 0
     return f"""# Sophos Firewall Configuration REST API
 
 This server administers one Sophos Firewall (SFOS 23) appliance through its Configuration
@@ -330,8 +403,8 @@ header.
 | Paths | {API_PATHS} |
 | Operations | {API_OPERATIONS} ({methods}) |
 | Component schemas | {API_COMPONENT_SCHEMAS} |
-| Operations exposed as tools | {TOOL_MAP_COUNT} |
-| One-to-one tools over those operations | {ONE_TO_ONE_TOOL_COUNT} |
+| Operations exposed as tools | {TOOL_MAP_COUNT + opt_in_operations} |
+| One-to-one tools over those operations | {ONE_TO_ONE_TOOL_COUNT + opt_in_tools} |
 | Composite tools over those operations | {COMPOSITE_TOOL_COUNT} |
 | Domains enabled in this process | {domains_cell} |
 | Tools registered in this process | {surface.tool_count} ({surface.read_only_tool_count} read-only, {surface.mutation_tool_count} mutations) |
@@ -379,12 +452,38 @@ def _coverage_document(surface: SurfaceSummary) -> str:
     )
     api_total = sum(domain.api_operations for domain in COVERAGE_DOMAINS)
     tool_total = sum(domain.tools for domain in COVERAGE_DOMAINS)
+    one_to_one = ONE_TO_ONE_TOOL_COUNT + (OPT_IN_TOOL_COUNT if surface.management_enabled else 0)
+    management_note = ""
+    management_block = ""
+    not_exposed_extra = ""
+    if surface.management_enabled:
+        management_note = (
+            f"The opt-in `management` domain is included: {tool_total} default tools plus "
+            f"{OPT_IN_TOOL_COUNT} management tools = {surface.catalog_tool_count} tools in "
+            "this process. The table below counts the default domain partition, so its total "
+            "row is unchanged.\n\n"
+        )
+        management_block = (
+            "## Opt-in domain enabled in this process\n\n"
+            "`management` is a read-only domain outside the six-domain default partition: it "
+            f"publishes {OPT_IN_TOOL_COUNT} tools over {OPT_IN_OPERATION_COUNT} "
+            "management-plane operations. Those operations are already counted in the "
+            "`Administration and system` and `Other catalog` rows above, so the operation and "
+            "default-tool totals are not double-counted here.\n\n"
+            "| Domain | Management-plane operations | Tools | Access |\n"
+            "|---|---:|---:|---|\n"
+            f"| Management | {OPT_IN_OPERATION_COUNT} | {OPT_IN_TOOL_COUNT} | read-only |\n\n"
+        )
+        not_exposed_extra = (
+            " Administrator accounts and access profiles are read-only in the opt-in "
+            "`management` domain: creating, updating or deleting them is not exposed."
+        )
     return f"""# Coverage matrix
 
-The full supported catalog: {api_total} operations across {API_PATHS} paths, published as {tool_total} tools: {ONE_TO_ONE_TOOL_COUNT} tools map one-to-one
+The full supported catalog: {api_total} operations across {API_PATHS} paths, published as {surface.catalog_tool_count} tools: {one_to_one} tools map one-to-one
 to an audited operation (the IPv4/IPv6 pairs share one tool each) and {COMPOSITE_TOOL_COUNT} are composites over those same operations.
 
-## Enabled in this process
+{management_note}## Enabled in this process
 
 {surface.enabled_summary()}
 
@@ -393,12 +492,12 @@ to an audited operation (the IPv4/IPv6 pairs share one tool each) and {COMPOSITE
 {rows}
 | **Total** | **{api_total}** | **{tool_total}** | {READ_ONLY_TOOL_COUNT} read-only, {MUTATION_TOOL_COUNT} mutations |
 
-## What is not exposed
+{management_block}## What is not exposed
 
 Bulk deletes, administrator CRUD, user groups, network-user login and logout, every VPN
 mutation, WAF rules, IPS, and the mutation families outside the VLAN-only interface writes
 (zones, gateways, routes, SD-WAN, DHCP, DNS, neighbors, router advertisements, multicast,
-mDNS, country groups).
+mDNS, country groups).{not_exposed_extra}
 
 The per-operation inventory, with the reason recorded for every exclusion, is
 `docs/API-COVERAGE.md` in the source repository. It is generated from the checked-in
@@ -422,7 +521,7 @@ def _read_only_document(surface: SurfaceSummary, *, read_only: bool) -> str:
         # enabled; a filtered instance names the domains instead of inventing a number.
         removed = (
             f"the {MUTATION_TOOL_COUNT} mutation tools are"
-            if surface.is_full
+            if surface.is_full or surface.is_complete_catalog
             else "the mutation tools of the enabled domains are"
         )
         mutation_sentence = (
@@ -431,20 +530,67 @@ def _read_only_document(surface: SurfaceSummary, *, read_only: bool) -> str:
             "cannot reach them."
         )
     else:
-        mutation_sentence = (
-            f"Read-only mode is **{mode}** in this process: all {surface.tool_count} tools are "
-            "registered,\nincluding the "
-            f"{surface.mutation_tool_count} mutations. Set `SOPHOS_READ_ONLY_MODE=true` to "
-            f"publish\nonly the {surface.read_only_tool_count} read-only tools."
-        )
+        if surface.mutation_tool_count:
+            mutation_sentence = (
+                f"Read-only mode is **{mode}** in this process: all {surface.tool_count} "
+                "tools are registered,\nincluding the "
+                f"{surface.mutation_tool_count} mutations. Set `SOPHOS_READ_ONLY_MODE=true` "
+                f"to publish\nonly the {surface.read_only_tool_count} read-only tools."
+            )
+        else:
+            mutation_sentence = (
+                f"Read-only mode is **{mode}** in this process: all {surface.tool_count} "
+                "tools are registered and\nnone of them mutates the appliance, so read-only "
+                f"mode publishes the same {surface.read_only_tool_count} tools."
+            )
     if surface.is_full:
         domains_sentence = f"All {len(TOOL_DOMAINS)} domains are enabled ({_join(TOOL_DOMAINS)})."
+    elif surface.is_complete_catalog:
+        domains_sentence = (
+            f"All {surface.catalog_domain_count} domains are enabled "
+            f"({_join(ALL_TOOL_DOMAINS)})."
+        )
     else:
         disabled = surface.disabled_domains
         domains_sentence = (
-            f"This process enables {len(surface.domains)} of the {len(TOOL_DOMAINS)} domains "
-            f"({_join(surface.domains)}); the {_join(disabled)} "
+            f"This process enables {len(surface.domains)} of the "
+            f"{surface.catalog_domain_count} domains ({_join(surface.domains)}); the "
+            f"{_join(disabled)} "
             f"{'domain is' if len(disabled) == 1 else 'domains are'} not registered."
+        )
+    if surface.management_enabled:
+        admin_crud = (
+            "- No bulk delete, no administrator CRUD (the opt-in `management` domain reads\n"
+            "  administrators and access profiles but never writes them), no user-group CRUD,\n"
+            "  no network-user login or logout, no VPN mutation, no WAF rule and no IPS change.\n"
+        )
+    else:
+        admin_crud = (
+            "- No bulk delete, no administrator CRUD, no user-group CRUD, no network-user login or\n"
+            "  logout, no VPN mutation, no WAF rule and no IPS change.\n"
+        )
+    if surface.management_enabled and not (
+        set(surface.domains) & (set(TOOL_DOMAINS) - {"management"})
+    ):
+        capability = (
+            f"- Publishes the {OPT_IN_TOOL_COUNT} read-only management tools: local-service ACL\n"
+            "  exception rules, API and support access, administrators and access\n"
+            "  profiles/permissions, login protection and MFA, security and pattern updates,\n"
+            "  log destinations, and DoS protection. No traffic-plane tool is registered in\n"
+            "  this process.\n"
+        )
+    elif surface.management_enabled:
+        capability = (
+            "- Publishes narrow, typed tools for the enabled domains: list, get, create, update,\n"
+            "  move and delete for firewall and NAT rules, address and service objects, users and\n"
+            "  live sessions, plus read-only network, VPN and status tools, and the read-only\n"
+            f"  management tools ({OPT_IN_TOOL_COUNT} of them).\n"
+        )
+    else:
+        capability = (
+            "- Publishes narrow, typed tools for the enabled domains: list, get, create, update,\n"
+            "  move and delete for firewall and NAT rules, address and service objects, users and\n"
+            "  live sessions, plus read-only network, VPN and status tools.\n"
         )
     vlan_tools = tuple(
         name
@@ -478,9 +624,7 @@ def _read_only_document(surface: SurfaceSummary, *, read_only: bool) -> str:
 ## What this server does
 
 - Administers exactly one Sophos Firewall appliance through its Configuration REST API.
-- Publishes narrow, typed tools for the enabled domains: list, get, create, update, move and
-  delete for firewall and NAT rules, address and service objects, users and live sessions,
-  plus read-only network, VPN and status tools.
+{capability.rstrip()}
 - Annotates every tool: a read-only tool carries `readOnlyHint=true`; a mutation carries
   `readOnlyHint=false` plus `destructiveHint` and `idempotentHint` where they apply.
 - Reads one page per call and returns the appliance's page metadata instead of walking a
@@ -490,9 +634,7 @@ def _read_only_document(surface: SurfaceSummary, *, read_only: bool) -> str:
 
 - No shell, no file access and no arbitrary HTTP. A tool argument can never name a host, a
   path, a URL or a header; the base URL comes from configuration only.
-{packet_sentence}- No bulk delete, no administrator CRUD, no user-group CRUD, no network-user login or
-  logout, no VPN mutation, no WAF rule and no IPS change.
-{vlan_sentence}- No secret exposure. The API key is a `SecretStr`; it is placed in the `Authorization`
+{packet_sentence}{admin_crud}{vlan_sentence}- No secret exposure. The API key is a `SecretStr`; it is placed in the `Authorization`
   header only, and is never logged, echoed in tool output or included in an error message.
 
 ## Read-only mode
@@ -575,6 +717,9 @@ def _conventions_document(surface: SurfaceSummary) -> str:
         )
     else:
         union_sentence = ""
+    catalog_size = (
+        f"{surface.tool_count} tools (~494KB)" if surface.is_full else f"{surface.tool_count} tools"
+    )
     return f"""# Calling conventions
 
 ## Flat arguments
@@ -624,7 +769,7 @@ it, else `content`; never parse both.
 
 ## Catalog size and discovery
 
-`tools/list` is one page of 112 tools (~494KB) with no `nextCursor`; call it once per
+`tools/list` is one page of {catalog_size} with no `nextCursor`; call it once per
 session and prefer progressive discovery.
 
 ## Errors

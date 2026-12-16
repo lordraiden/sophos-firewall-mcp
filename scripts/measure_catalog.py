@@ -21,7 +21,13 @@ Run it before and after a catalog change:
     UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py --json
 
 The server never contacts the appliance to build the catalog, so the dummy settings below
-are enough; they are fixed so the measurement is reproducible.
+are enough; they are fixed so the measurement is reproducible. ``--domains`` measures one
+domain selection instead of the default surface; the identifiers are validated by the
+configuration layer, so the opt-in ``management`` domain can be measured exactly as the
+server would publish it:
+
+    UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py --domains management
+    UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py --domains firewall,nat,objects,users,network,audit,management
 """
 
 from __future__ import annotations
@@ -29,11 +35,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import sys
 from typing import Any
 
 from mcp.types import ListToolsResult
 
-from sophos_firewall_mcp.config import Settings
+from sophos_firewall_mcp.config import ConfigurationError, Settings, validate_tool_domains
 from sophos_firewall_mcp.server import create_server
 
 #: The fixed settings the measurement uses. The catalog is built from the registered
@@ -53,9 +60,16 @@ def _compact(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-async def measure() -> dict[str, int]:
+async def measure(domains: tuple[str, ...] | None = None) -> dict[str, int]:
     """Return the four-way split and the total wire size of the published catalog."""
-    server = create_server(_MEASUREMENT_SETTINGS)
+    # `--domains` was already resolved by `validate_tool_domains`, so the unvalidated
+    # `model_copy` update cannot introduce an unknown or repeated identifier.
+    settings = (
+        _MEASUREMENT_SETTINGS
+        if domains is None
+        else _MEASUREMENT_SETTINGS.model_copy(update={"tool_domains": domains})
+    )
+    server = create_server(settings)
     tools = list(await server.list_tools())
     input_bytes = sum(len(_compact(tool.input_schema)) for tool in tools)
     output_bytes = sum(len(_compact(tool.output_schema)) for tool in tools)
@@ -75,12 +89,37 @@ async def measure() -> dict[str, int]:
     }
 
 
+def _selected_domains(raw: str | None) -> tuple[str, ...] | None:
+    """Resolve ``--domains`` through the same validation the server applies at startup."""
+    if raw is None:
+        return None
+    names = [part.strip() for part in raw.split(",")]
+    if any(name == "" for name in names):
+        raise ConfigurationError(
+            "--domains has an empty entry; use a comma-separated list such as firewall,nat"
+        )
+    return validate_tool_domains(names)
+
+
 def main() -> None:
     """Print the measurement as a table or as JSON."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    parser.add_argument(
+        "--domains",
+        metavar="IDS",
+        help=(
+            "measure one domain selection (comma-separated, normalized and validated by "
+            "SOPHOS_TOOL_DOMAINS rules); default: the complete default surface"
+        ),
+    )
     args = parser.parse_args()
-    metrics = asyncio.run(measure())
+    try:
+        domains = _selected_domains(args.domains)
+    except ConfigurationError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+    metrics = asyncio.run(measure(domains))
     if args.json:
         print(json.dumps(metrics, indent=2, sort_keys=True))
         return

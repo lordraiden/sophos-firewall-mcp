@@ -71,12 +71,14 @@ Bearer API key.
 
 ## What it does
 
-- **112 typed tools across 11 domains** (the complete catalog; `SOPHOS_TOOL_DOMAINS` publishes a
+- **112 typed tools across 11 domains** (the default catalog; `SOPHOS_TOOL_DOMAINS` publishes a
   subset), covering 145 audited operations of the checked-in OpenAPI
   contract (`firewall_config_openapi.yaml`, 700 operations) plus 5 composite tools that add no new
   endpoint. The IPv4 and IPv6 families share one tool each, selected by a required `ip_family`
   argument. Every tool maps to a documented `operationId`; the mapping is in
-  [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md).
+  [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md). One further domain, the **opt-in read-only
+  `management` domain** (14 tools), is published only when `SOPHOS_TOOL_DOMAINS` names it, so it
+  does not change the default surface or its size.
 - **One shared async REST client** (`httpx.AsyncClient`) created in the MCP lifespan and closed exactly
   once on shutdown. No client is created per tool call.
 - **Typed, bounded inputs and outputs.** Outputs are Pydantic DTOs with an object root, never raw Sophos
@@ -156,8 +158,10 @@ one key across automations.
 take arguments. The Access column shows whether a domain exposes mutation tools; with
 `SOPHOS_READ_ONLY_MODE=true` the server registers **74 tools and 0 mutations**.
 
-This is the complete catalog. A deployment that needs only some of it sets `SOPHOS_TOOL_DOMAINS` to
-publish just those domains — see [Domain selection](#domain-selection).
+This is the complete **default** catalog. A deployment that needs only some of it sets
+`SOPHOS_TOOL_DOMAINS` to publish just those domains — see [Domain selection](#domain-selection).
+One additional domain, **`management`**, is opt-in and read-only: it is not part of the 112 tools,
+never registers a mutation, and is published only when `SOPHOS_TOOL_DOMAINS` names it.
 
 The server publishes its identity in `serverInfo`: `name`, `title`, `version`, `websiteUrl` and a
 `description` taken verbatim from the installed package metadata. The description names the product
@@ -178,10 +182,13 @@ computed per instance.
 | Network architecture | 28 | read + VLAN-only write | Interfaces, zones, gateways, static unicast routes, SD-WAN routes, DHCP servers/leases/relays, DNS settings/host entries/request routes, static neighbors. The only writes are `network_interface_create_vlan`, `network_interface_update_vlan` and `network_interface_delete_vlan`, which read the interface first and refuse any type other than `vlan`. |
 | Network status | 2 | read-only | DNS protection status and cellular WAN modem status. |
 | Audit (composite) | 3 | read-only | `audit_firewall_rules`, `explain_connectivity`, `find_object_usage`. Configuration analysis over the audited read operations; they add no new endpoint. |
+| Management (**opt-in**) | 14 | read-only | Local-service ACL exception rules, API and support access, the administrator inventory and access profiles/permissions, login protection and MFA, security and pattern updates, log destinations, and DoS protection summary and policies. Published only when `SOPHOS_TOOL_DOMAINS=management`; not part of the 112-tool default. |
 
-Excluded by design: all bulk deletes, administrator CRUD, user groups, network-user login/logout, every
-VPN mutation, WAF rules, IPS, and the mutation families outside the VLAN-only interface writes (zones,
-gateways, routes, SD-WAN, DHCP, DNS, neighbors, router advertisements, multicast, mDNS, country groups).
+Excluded by design: all bulk deletes, administrator CRUD (the opt-in `management` domain *reads* the
+administrator inventory and access profiles but cannot create, update or delete an account or a
+profile), user groups, network-user login/logout, every VPN mutation, WAF rules, IPS, and the mutation
+families outside the VLAN-only interface writes (zones, gateways, routes, SD-WAN, DHCP, DNS, neighbors,
+router advertisements, multicast, mDNS, country groups).
 The full per-operation inventory, with the reason for every exclusion, is in
 [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md).
 
@@ -409,7 +416,7 @@ fall back to the `content` text block otherwise; never parse both.
 
 ## Context cost
 
-`tools/list` returns all **112 tools in a single response**: **493,965 bytes** on the wire
+`tools/list` returns all **112 default tools in a single response**: **494,055 bytes** on the wire
 (the raw JSON-RPC response line over STDIO, including the trailing newline) — roughly
 **123k tokens** at ~4 bytes per token. The four-way split is:
 
@@ -417,7 +424,7 @@ fall back to the `content` text block otherwise; never parse both.
 |---|---:|---:|
 | Input schemas | 191,630 | 38.8% |
 | Output schemas | 242,915 | 49.2% |
-| Descriptions | 38,399 | 7.8% |
+| Descriptions | 38,489 | 7.8% |
 | Envelope (names, titles, annotations, JSON-RPC wrapper) | 21,021 | 4.3% |
 
 The output schemas are still the largest part, but the catalog trim removed **133,883
@@ -431,6 +438,13 @@ against the output model. `Pages` and `FirewallRuleOutput` keep their field desc
 because they document the `total`/`items` trap and the 1-based position. The measurement
 is reproducible with `scripts/measure_catalog.py`; the full method and the before/after
 table are in [`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md).
+
+The opt-in `management` domain is measured separately: adding it publishes **14 more tools** and
+**29,132 bytes** of catalog (4,429 input, 16,789 output, 5,369 descriptions, 2,545 envelope), so a
+management-only deployment loads about **7k tokens** instead of 123k. The numbers are recorded in
+[`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md) and reproducible with
+`scripts/measure_catalog.py --domains management`. The default totals above are provisional as of
+the issue branch and are re-measured when the release is integrated.
 
 There is **no pagination cursor**: the pinned MCP SDK's `MCPServer` accepts
 `PaginatedRequestParams` and ignores it, and exposes no public hook to supply a page. The
@@ -451,7 +465,8 @@ The catalog is static for the process lifetime, so:
   deployment only inspects.
 - **Use domain selection** (`SOPHOS_TOOL_DOMAINS`) to publish only the domains the deployment needs:
   `SOPHOS_TOOL_DOMAINS=firewall,nat` publishes 14 tools, and adding `SOPHOS_READ_ONLY_MODE=true`
-  publishes 4. See [Domain selection](#domain-selection).
+  publishes 4. `SOPHOS_TOOL_DOMAINS=management` publishes the 14 read-only management tools (~29 KB,
+  ~7k tokens). See [Domain selection](#domain-selection).
 - The server publishes **4 resources** (`sophos://api/surface`, `sophos://coverage`,
   `sophos://read-only-policy`, `sophos://conventions`) and up to **3 prompts** (`audit_firewall`,
   `explain_flow`, `find_unused_objects`), so a client can read the contract and the conventions
@@ -481,7 +496,7 @@ The server reads exactly these thirteen environment variables. There are no XML-
 | `SOPHOS_INVOCATION_BURST` | no | `10` | Burst capacity of the invocation-rate limiter (1–1000). Excess calls fail fast with an actionable `isError` result. |
 | `SOPHOS_READ_ONLY_MODE` | no | `false` | When `true`, mutation tools are not registered at all. The application default is `false`; the shipped `.env.example` and `docker-compose.yml` default to `true`. |
 | `SOPHOS_CONFIRMATION_MODE` | no | `required` | How a high-risk mutation handles a client that cannot answer a form-mode confirmation: `required` fails closed, `auto` lets that client proceed unconfirmed while capable clients are still asked. `auto` is a deliberate compatibility opt-out; see [Mutation risk policy](#mutation-risk-policy). |
-| `SOPHOS_TOOL_DOMAINS` | no | unset (all six) | Comma-separated allowlist of the domains to publish: `firewall`, `nat`, `objects`, `users`, `network`, `audit`. Unset publishes the complete 112-tool surface. See [Domain selection](#domain-selection). |
+| `SOPHOS_TOOL_DOMAINS` | no | unset (all six default domains) | Comma-separated allowlist of the domains to publish: the six default identifiers `firewall`, `nat`, `objects`, `users`, `network`, `audit`, plus the opt-in read-only `management`. Unset publishes the complete 112-tool default surface; `management` is published only when named. See [Domain selection](#domain-selection). |
 
 Exactly one of `SOPHOS_API_KEY` / `SOPHOS_API_KEY_FILE` must be set; setting both is a startup error. The
 key is held as a `SecretStr` and never appears in logs, errors, `repr` or tool output. Environment proxy
@@ -688,8 +703,8 @@ mutation tools *within* the selected domains.
 ## Domain selection
 
 `SOPHOS_TOOL_DOMAINS` narrows the published tool surface to the domains a deployment needs, so a
-client is not handed 112 tool definitions when it uses six. It is a comma-separated allowlist of the
-six stable domain identifiers:
+client is not handed 112 tool definitions when it uses six. It is a comma-separated allowlist of six
+stable default domain identifiers plus one opt-in domain:
 
 | Identifier | Tools | Read-only | Mutations | What it publishes |
 |---|---:|---:|---:|---|
@@ -699,11 +714,17 @@ six stable domain identifiers:
 | `users` | 8 | 4 | 4 | General users, network users and live sessions. |
 | `network` | 50 | 47 | 3 | Interfaces, zones, gateways, routes, SD-WAN, DHCP, DNS, neighbors, IPsec VPN, SSL VPN and network status. |
 | `audit` | 3 | 3 | 0 | The three composite tools. |
+| `management` (**opt-in**) | 14 | 14 | 0 | Local-service ACL exception rules, API and support access, the administrator inventory and access profiles/permissions, login protection and MFA, security and pattern updates, log destinations, and DoS protection. |
 
-Unset (the default) registers all six domains in the order above: exactly the 112 tools, with the same
-names and the same order as before the setting existed. A selection is normalised to that order, so
-`SOPHOS_TOOL_DOMAINS=audit,firewall` and `SOPHOS_TOOL_DOMAINS=firewall,audit` publish the same catalog
-in the same order.
+Unset (the default) registers the six default domains in the order above: exactly the 112 tools, with
+the same names and the same order as before the setting existed. A selection is normalised to that
+order, so `SOPHOS_TOOL_DOMAINS=audit,firewall` and `SOPHOS_TOOL_DOMAINS=firewall,audit` publish the
+same catalog in the same order.
+
+**The `management` domain is opt-in.** It is accepted by the allowlist but never published unless it
+is named, so adding it to an existing deployment only adds tools; it cannot change the default
+surface. Selecting it alone publishes the 14 read-only management tools, and it can be combined with
+any default domain (`SOPHOS_TOOL_DOMAINS=firewall,management`).
 
 ```env
 # Only the domains this deployment needs, and only their read-only tools.
@@ -711,14 +732,32 @@ SOPHOS_TOOL_DOMAINS=firewall,nat,objects,network,audit
 SOPHOS_READ_ONLY_MODE=true
 ```
 
+**Least-privilege posture verification.** A deployment that only verifies the appliance's security
+posture can publish just the management domain, with no traffic-plane tool at all:
+
+```env
+SOPHOS_TOOL_DOMAINS=management
+SOPHOS_READ_ONLY_MODE=true
+```
+
+That publishes the 14 read-only management tools and nothing else (`tools/list` is about 29 KB
+instead of 494 KB) and answers: who can administer the firewall and with which profile, whether
+WAN-side management access and MFA are restricted, whether the appliance is patched and patterns are
+current, whether security logs leave the box, and whether DoS protection is applied. It cannot list
+or change firewall rules, NAT, objects or users; select the traffic-plane domains for that. The
+domain is read-only in both modes, so `SOPHOS_READ_ONLY_MODE` does not change its tool set.
+
 **Validation is strict.** An unknown identifier, an empty entry (`firewall,`), a blank value, a
 repeated identifier or a selection whose dependencies are missing fails startup with status `2` and
-one actionable line on `stderr`. Nothing is silently dropped, because a typo that quietly narrows the
-surface is only noticed when a client cannot find a tool.
+one actionable line on `stderr`; the message lists every accepted identifier, including
+`management`. Nothing is silently dropped, because a typo that quietly narrows the surface is only
+noticed when a client cannot find a tool.
 
 **Dependencies.** No domain depends on another domain being registered. The audit composites are the
 only cross-domain tools, and they call the other domains' adapter classes directly rather than their
 registered tools, so `SOPHOS_TOOL_DOMAINS=audit` publishes all three composites and works on its own.
+The opt-in `management` domain has no dependency either: it reads only management-plane endpoints and
+works whether or not any default domain is selected.
 The dependency model is declared in `sophos_firewall_mcp.config.DOMAIN_DEPENDENCIES` (currently
 empty) and enforced at startup, so a future domain that does need another domain's registration is
 rejected instead of failing on its first call.
@@ -728,7 +767,9 @@ rejected instead of failing on its first call.
 this process actually registered and name the domains it did not enable. A prompt is registered only
 when every tool its workflow names is registered, so a filtered instance never tells a model to call a
 tool it does not have. The full catalog totals stay visible in the resources, explicitly labelled as
-the catalog, so two deployments can be compared.
+the catalog, so two deployments can be compared. Those catalog totals describe the default surface
+(145 operations, 112 tools, six default domains); the opt-in `management` tools are additional to
+them, and the resources always report the tools this process actually registered.
 
 This is a context-budget control, not an authorization boundary: it does not replace the Sophos
 administrator profile or a host-side approval policy.
