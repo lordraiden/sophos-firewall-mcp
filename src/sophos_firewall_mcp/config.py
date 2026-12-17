@@ -169,6 +169,7 @@ _ENV_INVOCATION_RATE_PER_MINUTE = "SOPHOS_INVOCATION_RATE_PER_MINUTE"
 _ENV_INVOCATION_BURST = "SOPHOS_INVOCATION_BURST"
 _ENV_TOOL_DOMAINS = "SOPHOS_TOOL_DOMAINS"
 _ENV_CONFIRMATION_MODE = "SOPHOS_CONFIRMATION_MODE"
+_ENV_PUBLISH_OUTPUT_SCHEMAS = "SOPHOS_PUBLISH_OUTPUT_SCHEMAS"
 
 
 class ConfigurationError(ValueError):
@@ -372,6 +373,11 @@ class Settings(BaseModel):
     invocation_burst: int = Field(default=DEFAULT_INVOCATION_BURST)
     tool_domains: tuple[str, ...] | None = None
     confirmation_mode: ConfirmationMode = Field(default=ConfirmationMode.REQUIRED)
+    #: Publish each tool's ``outputSchema`` in ``tools/list``. It is off by default because
+    #: the schemas are 270 KB of the catalog (~51%) and the server still validates results
+    #: against the output model and returns ``structuredContent``; a schema-aware client can
+    #: opt back in with ``SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true``.
+    publish_output_schemas: bool = False
 
     @field_validator("host")
     @classmethod
@@ -559,6 +565,9 @@ class Settings(BaseModel):
         confirmation_mode = _optional(source, _ENV_CONFIRMATION_MODE)
         if confirmation_mode is not None:
             values["confirmation_mode"] = confirmation_mode
+        publish_output_schemas = _optional(source, _ENV_PUBLISH_OUTPUT_SCHEMAS)
+        if publish_output_schemas is not None:
+            values["publish_output_schemas"] = publish_output_schemas
         # Read with ``_raw``, not ``_optional``: for this setting a blank value is a mistake to
         # report, not an absent setting to default. ``None`` here means "unset", which keeps the
         # complete default surface.

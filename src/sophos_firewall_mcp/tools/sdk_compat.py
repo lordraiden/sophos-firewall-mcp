@@ -256,6 +256,32 @@ def trim_registered_output_schemas(
     return trimmed
 
 
+def suppress_registered_output_schemas(server: MCPServer[AppContext]) -> int:
+    """Stop publishing each tool's ``outputSchema`` without changing its results.
+
+    ``Tool.output_schema`` is a ``cached_property`` over ``FuncMetadata.output_schema``;
+    ``MCPServer.list_tools`` reads that property, while ``FuncMetadata.convert_result``
+    reads the metadata directly to validate the return value and emit
+    ``structuredContent``. Writing ``None`` into the tool instance's ``__dict__`` shadows
+    only the published property, so the catalog loses the schema and the call keeps its
+    structured result and its validation. Setting ``fn_metadata.output_schema = None``
+    instead would disable structured output entirely -- do not do that.
+
+    Args:
+        server: The server whose tools have already registered.
+
+    Returns:
+        The number of tools whose published schema was suppressed.
+    """
+    suppressed = 0
+    for tool in _tool_manager(server).list_tools():
+        if tool.fn_metadata.output_schema is None:
+            continue
+        tool.__dict__["output_schema"] = None
+        suppressed += 1
+    return suppressed
+
+
 def set_instructions(server: MCPServer[AppContext], text: str) -> None:
     """Publish the server instructions through the pinned private SDK seam.
 

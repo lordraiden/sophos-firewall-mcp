@@ -121,6 +121,7 @@ from sophos_firewall_mcp.tools import (  # noqa: E402
     DomainRegistrar,
     registered_read_only_tool_names,
     registered_tool_names,
+    suppress_registered_output_schemas,
     trim_registered_output_schemas,
 )
 from sophos_firewall_mcp.tools.sdk_compat import set_instructions  # noqa: E402
@@ -598,7 +599,12 @@ def create_server(
     # The published output schemas are trimmed once, after every domain has registered:
     # the trim is per tool and the registry is fixed for the process lifetime. The tool
     # package owns the registry access, so this module never touches the private seam.
-    trim_registered_output_schemas(server, trim_published_output_schema)
+    # When they are not published at all (the default), the registry still keeps the
+    # metadata the SDK validates results against: only the published property is hidden.
+    if settings.publish_output_schemas:
+        trim_registered_output_schemas(server, trim_published_output_schema)
+    else:
+        suppress_registered_output_schemas(server)
     # The surface is read back from the registry, not assumed from the selection: the
     # resources, the prompts and the instructions then describe the tools this process
     # actually publishes, so a filtered instance cannot claim one it did not register.

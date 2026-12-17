@@ -168,8 +168,8 @@ def _reject_name_the_webui_cannot_edit(value: Any) -> Any:
     if isinstance(value, str) and len(value) > MAX_WEBUI_RULE_NAME_LENGTH:
         raise ValueError(
             f"must be at most {MAX_WEBUI_RULE_NAME_LENGTH} characters long because the Sophos "
-            "WebUI cannot edit a longer rule name, although the REST API accepts 60; shorten "
-            "the name and put the detail in description"
+            "WebUI cannot edit a longer rule name, although the REST API accepts 60; use a "
+            "shorter name"
         )
     return value
 
@@ -184,7 +184,7 @@ WebUiRuleName = Annotated[
         description=(
             "Rule name, at most 50 characters: the Sophos WebUI cannot edit a longer name "
             "although the REST API accepts 60, so a longer rule would be created and then "
-            "not editable there. Put the detail in description."
+            "not editable there."
         ),
     ),
 ]

@@ -264,6 +264,7 @@ def make_settings(**overrides: Any) -> Settings:
         "verify_ssl": False,
         "timeout": 5.0,
         "read_only_mode": False,
+        "publish_output_schemas": True,
     }
     values.update(overrides)
     return Settings(**values)
@@ -464,6 +465,16 @@ def test_the_installed_metadata_matches_the_declared_project_metadata():
     assert metadata["Summary"] == declared_project_description(), (
         "the installed distribution summary is stale: run `uv sync --locked` (or reinstall "
         "the package) so the editable install matches pyproject.toml"
+    )
+
+
+def test_the_package_version_is_not_a_stale_literal():
+    """``__version__`` reads the installed distribution, so it cannot drift from the release."""
+    import sophos_firewall_mcp
+
+    assert sophos_firewall_mcp.__version__ == declared_project_version(), (
+        "sophos_firewall_mcp.__version__ does not match pyproject.toml; derive it from "
+        "importlib.metadata instead of hardcoding a literal"
     )
 
 
