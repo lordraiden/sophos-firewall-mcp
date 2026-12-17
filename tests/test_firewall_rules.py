@@ -29,14 +29,18 @@ from sophos_firewall_mcp.models.common import validate_object_name_or_id  # noqa
 from sophos_firewall_mcp.models.common import Pages
 from sophos_firewall_mcp.models.firewall import (
     AnySelection,
+    CloneFirewallRuleInput,
     CreateFirewallRuleIpv4Input,
     CreateFirewallRuleIpv6Input,
+    DeleteFirewallRuleInput,
     DscpMarking,
     FirewallRuleOutput,
     FirewallRuleSummary,
+    GetFirewallRuleInput,
     Ipv4Networks,
     ListFirewallRulesInput,
     ListFirewallRulesOutput,
+    MAX_WEBUI_RULE_NAME_LENGTH,
     MoveFirewallRuleInput,
     ObjectReference,
     UpdateFirewallRuleIpv4Input,
@@ -1680,6 +1684,9 @@ async def test_create_input_schema_is_closed_and_requires_position() -> None:
     assert schema["properties"]["enabled"]["default"] is False
     assert schema["properties"]["rule_type"]["const"] == "firewall"
     assert schema["properties"]["position"]["enum"] == ["after", "before", "bottom", "top"]
+    # The WebUI cannot edit a longer name, even though the REST contract allows 60.
+    assert schema["properties"]["name"]["maxLength"] == MAX_WEBUI_RULE_NAME_LENGTH == 50
+    assert "WebUI" in schema["properties"]["name"]["description"]
 
 
 async def test_output_schemas_are_object_rooted_and_typed() -> None:
@@ -1732,6 +1739,74 @@ def test_create_model_requires_an_anchor_for_relative_position() -> None:
 def test_create_model_rejects_an_unknown_member() -> None:
     with pytest.raises(ValidationError):
         CreateFirewallRuleIpv4Input(**{**MINIMAL_CREATE, "sourceZone": {"any": True}})
+
+
+@pytest.mark.parametrize("model", [CreateFirewallRuleIpv4Input, CreateFirewallRuleIpv6Input])
+def test_create_accepts_a_name_at_the_webui_limit(model: type[BaseModel]) -> None:
+    name = "r" * MAX_WEBUI_RULE_NAME_LENGTH
+
+    request = {**MINIMAL_CREATE, "name": name}
+    if model is CreateFirewallRuleIpv6Input:
+        request = {
+            **request,
+            "ip_family": "ipv6",
+            "sourceNetworks": {"any": True},
+            "destinationNetworks": {"any": True},
+        }
+
+    assert model(**request).name == name
+
+
+@pytest.mark.parametrize("model", [CreateFirewallRuleIpv4Input, CreateFirewallRuleIpv6Input])
+def test_create_rejects_a_name_the_webui_cannot_edit(model: type[BaseModel]) -> None:
+    request = {
+        **MINIMAL_CREATE,
+        "name": "r" * (MAX_WEBUI_RULE_NAME_LENGTH + 1),
+        **(
+            {
+                "ip_family": "ipv6",
+                "sourceNetworks": {"any": True},
+                "destinationNetworks": {"any": True},
+            }
+            if model is CreateFirewallRuleIpv6Input
+            else {}
+        ),
+    }
+
+    with pytest.raises(ValidationError) as excinfo:
+        model(**request)
+
+    message = str(excinfo.value)
+    assert "at most 50 characters" in message
+    assert "WebUI cannot edit" in message
+
+
+def test_update_rename_rejects_a_name_the_webui_cannot_edit() -> None:
+    with pytest.raises(ValidationError, match="WebUI cannot edit"):
+        UpdateFirewallRuleIpv4Input(
+            ip_family="ipv4",
+            id_or_name="allow-lan-to-wan",
+            name="r" * (MAX_WEBUI_RULE_NAME_LENGTH + 1),
+        )
+
+
+def test_clone_rejects_a_name_the_webui_cannot_edit() -> None:
+    with pytest.raises(ValidationError, match="WebUI cannot edit"):
+        CloneFirewallRuleInput(
+            ip_family="ipv4",
+            source="allow-lan-to-wan",
+            name="r" * (MAX_WEBUI_RULE_NAME_LENGTH + 1),
+            position="bottom",
+        )
+
+
+def test_reads_and_deletes_keep_accepting_legacy_overlong_names() -> None:
+    """A rule created by an older tool must remain readable and removable."""
+    legacy_name = "L" * 60
+
+    assert FirewallRuleOutput(name=legacy_name, ipFamily="ipv4").name == legacy_name
+    assert GetFirewallRuleInput(ip_family="ipv4", idOrName=legacy_name).id_or_name == legacy_name
+    assert DeleteFirewallRuleInput(ip_family="ipv4", idOrName=legacy_name).id_or_name == legacy_name
 
 
 def test_create_rejects_an_empty_network_selection() -> None:

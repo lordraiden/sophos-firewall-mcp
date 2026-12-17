@@ -17,14 +17,20 @@ It is not the Sophos Central Firewall Management API: the only backend is
 `https://<SOPHOS_HOST>:<SOPHOS_PORT>/api/firewall-config/v1` on the appliance itself, authenticated with a
 Bearer API key.
 
-> **0.10.0 is the current release.** It closes seven issues (#92–#98): opt-in rule security posture
+> **0.10.1 is the current release.** It fixes a rule-name mismatch that 0.10.0 inherited from the
+> REST contract: a rule name may be 60 characters on the wire, but the WebUI field that edits a rule
+> stops at 50, so a longer rule was created and then could not be saved in the WebUI.
+> `firewall_rule_create`, the `firewall_rule_update` rename and `firewall_rule_clone` now reject a
+> longer **new** name before contacting the appliance; reads, deletes and the identifiers of existing
+> rules still accept 60, so a legacy overlong rule remains manageable. No tool is renamed or removed:
+> the default surface stays at **112 tools** and the catalog is **526,432 bytes**. **0.10.0** closed
+> seven issues (#92–#98): opt-in rule security posture
 > (`include: ["security_features"]`), a `view: "summary"` triage view for `firewall_rule_list`,
 > `position: null` on filtered rule lists, an `explain_connectivity` that refuses verdicts it cannot
 > prove (with `notVerifiableReasons` and SD-WAN disclosure), a redacted JSONL mutation audit log with
 > a `confirmation` result field, transport-level read-only enforcement, and an opt-in read-only
 > `management` domain (14 tools, published only when `SOPHOS_TOOL_DOMAINS` names it). No tool is
-> renamed or removed: the default surface stays at **112 tools** (74 read-only / 38 mutations) and
-> the catalog is **524,950 bytes**. **0.9.1 added `SOPHOS_CONFIRMATION_MODE`:** `required` (the
+> renamed or removed. **0.9.1 added `SOPHOS_CONFIRMATION_MODE`:** `required` (the
 > default) keeps the **24 high-risk mutations** failing closed when the client cannot answer a
 > form-mode confirmation, while `auto` is the explicit compatibility opt-in for a host whose
 > MCP client implements no elicitation — a capable client is still asked. **0.8.0
@@ -38,7 +44,8 @@ Bearer API key.
 > Sophos wire names); 0.5.0 unified every published *input* parameter on snake_case; 0.4.0 was the
 > breaking, REST-only migration: the XML transport, the XML credentials, the raw XML tool, the
 > semantic router and FastEmbed are gone, with no compatibility mode. See
-> [`CHANGELOG.md`](CHANGELOG.md), the [0.10.0 release notes](docs/release/RELEASE-0.10.0.md), the
+> [`CHANGELOG.md`](CHANGELOG.md), the [0.10.1 release notes](docs/release/RELEASE-0.10.1.md), the
+> [0.10.0 release notes](docs/release/RELEASE-0.10.0.md), the
 > [0.9.1 release notes](docs/release/RELEASE-0.9.1.md), the
 > [0.9.0 release notes](docs/release/RELEASE-0.9.0.md), the
 > [0.8.0 release notes](docs/release/RELEASE-0.8.0.md), the
@@ -420,22 +427,25 @@ fall back to the `content` text block otherwise; never parse both.
 
 ## Context cost
 
-`tools/list` returns all **112 default tools in a single response**: **524,950 bytes** on the wire
+`tools/list` returns all **112 default tools in a single response**: **526,432 bytes** on the wire
 (the raw JSON-RPC response line over STDIO, including the trailing newline) — roughly
 **131k tokens** at ~4 bytes per token. The four-way split is:
 
 | Component | Bytes | Share |
 |---|---:|---:|
-| Input schemas | 193,660 | 36.9% |
-| Output schemas | 270,051 | 51.4% |
-| Descriptions | 40,218 | 7.7% |
+| Input schemas | 194,765 | 37.0% |
+| Output schemas | 270,051 | 51.3% |
+| Descriptions | 40,595 | 7.7% |
 | Envelope (names, titles, annotations, JSON-RPC wrapper) | 21,021 | 4.0% |
 
-The default catalog grew by **30,895 bytes (+6.3%)** against 0.9.1 (494,055 bytes): input
-191,630 → 193,660 (+2,030), output 242,915 → 270,051 (+27,136), descriptions 38,489 → 40,218
-(+1,729), envelope 21,021 unchanged. The growth is the deliberate 0.10.0 schema additions
-(`include`/posture fields for #93, `confirmation` for #94, `view`/`requiresAuthentication` for
-#98); the output-schema bound moved from 260,000 to 275,000 for the 270,051 bytes measured.
+The default catalog grew by **1,482 bytes (+0.3%)** against 0.10.0 (524,950 bytes): input
+193,660 → 194,765 (+1,105), output unchanged, descriptions 40,218 → 40,595 (+377), envelope
+unchanged. The growth is the 0.10.1 rule-name guard: the 50-character bound and its explanation
+on the create, rename and clone schemas. The 0.10.0 growth against 0.9.1 remains **30,895 bytes
+(+6.3%)**: input 191,630 → 193,660 (+2,030), output 242,915 → 270,051 (+27,136), descriptions
+38,489 → 40,218 (+1,729), from the deliberate 0.10.0 schema additions (`include`/posture fields
+for #93, `confirmation` for #94, `view`/`requiresAuthentication` for #98); the output-schema bound
+moved from 260,000 to 275,000 for the 270,051 bytes measured.
 
 The output schemas are still the largest part, but the 0.8.0 catalog trim removed **133,883
 bytes (−21.3%)** from the pre-trim baseline measured with the same script (627,848
@@ -452,9 +462,9 @@ table are in [`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md).
 The opt-in `management` domain is measured separately: a management-only selection publishes
 **14 tools** and **29,132 bytes** of catalog (4,429 input, 16,789 output, 5,369 descriptions,
 2,545 envelope), so it loads about **7k tokens** instead of 131k. All seven domains publish
-**126 tools** and **553,979 bytes** (198,089 input, 286,840 output, 45,587 descriptions,
+**126 tools** and **555,461 bytes** (199,194 input, 286,840 output, 45,964 descriptions,
 23,463 envelope) — **29,029 bytes** more than the default surface. The numbers are measured on the
-0.10.0 release commit, recorded in [`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md) and reproducible
+0.10.1 release commit, recorded in [`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md) and reproducible
 with `scripts/measure_catalog.py --domains management` and
 `scripts/measure_catalog.py --domains firewall,nat,objects,users,network,audit,management`.
 
@@ -566,7 +576,7 @@ Desktop's `claude_desktop_config.json`, or the equivalent in Cursor / Antigravit
         "-e", "SOPHOS_VERIFY_SSL",
         "-e", "SOPHOS_MAX_CONCURRENCY",
         "-e", "SOPHOS_READ_ONLY_MODE",
-        "ghcr.io/lordraiden/sophos-firewall-mcp:0.10.0"
+        "ghcr.io/lordraiden/sophos-firewall-mcp:0.10.1"
       ],
       "env": {
         "SOPHOS_HOST": "192.168.1.1",
@@ -641,7 +651,7 @@ The image is published to GHCR as **`ghcr.io/lordraiden/sophos-firewall-mcp`**.
 
 | Tag | Meaning |
 |---|---|
-| `0.10.0`, `0.10` | Stable release tags, published only from an approved release. |
+| `0.10.1`, `0.10` | Stable release tags, published only from an approved release. |
 | `latest` | Moved **only** by an approved release promotion — never by a push to `main`. |
 | `main`, `sha-<short>` | Development builds from `main`. Not a release; no stability guarantee. |
 
@@ -656,7 +666,7 @@ docker run -i --rm \
   -e SOPHOS_API_KEY_FILE=/run/secrets/sophos_api_key \
   -e SOPHOS_VERIFY_SSL=true \
   -v "$PWD/sophos_api_key:/run/secrets/sophos_api_key:ro" \
-  ghcr.io/lordraiden/sophos-firewall-mcp:0.10.0
+  ghcr.io/lordraiden/sophos-firewall-mcp:0.10.1
 ```
 
 `docker-compose.yml` in this repository is a REST-only reference: it passes the same variables, keeps
@@ -1030,6 +1040,9 @@ documented in [`docs/live-evidence/README.md`](docs/live-evidence/README.md).
   access and phase reviews.
 - [Live evidence](docs/live-evidence/) — what was verified against a real appliance, and what was
   deferred with a reason.
+- [Release notes 0.10.1](docs/release/RELEASE-0.10.1.md) — the patch release that bounds a new
+  firewall rule name to the WebUI's 50 editable characters, with its rollback plan and publication
+  checklist.
 - [Release notes 0.10.0](docs/release/RELEASE-0.10.0.md) — the minor release that adds opt-in
   rule security posture, the summary rule view, provable connectivity verdicts, the mutation audit
   log, transport-level read-only enforcement and the opt-in management domain, with its rollback

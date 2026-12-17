@@ -81,11 +81,26 @@ additions: #93 (`include` and the posture fields), #94 (`confirmation` on the sh
 selection was 523,084, so it grew by the same 30,895 bytes as the default). A management-only
 deployment loads **29,132 bytes** (about 7k tokens) instead of 524,950 (about 131k tokens).
 
+**Patch 0.10.1.** The only catalog change is the 50-character rule-name guard on the create,
+rename and clone schemas plus its explanation in the tool descriptions. Measured on the 0.10.1
+release commit:
+
+| Surface | Tools | Input | Output | Descriptions | Envelope | Total wire line |
+|---|---:|---:|---:|---:|---:|---:|
+| Default (unset setting) | 112 | 194,765 | 270,051 | 40,595 | 21,021 | 526,432 |
+| `management` only | 14 | 4,429 | 16,789 | 5,369 | 2,545 | 29,132 |
+| Default + `management` (all seven) | 126 | 199,194 | 286,840 | 45,964 | 23,463 | 555,461 |
+
+**Delta against 0.10.0.** The default catalog grows by **1,482 bytes (+0.3%)**: input
+193,660 → 194,765 (+1,105), output unchanged, descriptions 40,218 → 40,595 (+377), envelope
+unchanged. The management-only surface is byte-identical (its firewall tools are not selected);
+adding it to the default now costs the same 29,029 bytes. The output-schema slice is unchanged.
+
 **Output-schema cap.** `tests/test_catalog_size.py` bounds the output-schema slice separately
 because it is the largest component and the trim's main target. The bound moved from **260,000 to
 275,000 bytes** in 0.10.0 for the deliberate #93/#94/#98 additions; the measured output slice is
 **270,051 bytes**, leaving 4,949 bytes of headroom. The total budget stays at
-`MEASURED_CATALOG_BYTES = 493,965` with a 10% growth limit (538,461 bytes); 524,950 bytes is within
+`MEASURED_CATALOG_BYTES = 493,965` with a 10% growth limit (538,461 bytes); 526,432 bytes is within
 it.
 
 The before/after table above is the historical comparison measured on the commit that introduced the
