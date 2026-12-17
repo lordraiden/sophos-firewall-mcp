@@ -1,6 +1,6 @@
 # Release 0.10.1 — new firewall-rule names bounded to the WebUI's 50 editable characters
 
-**Status:** prepared for publication — the owner requested this release on 2026-12-17.
+**Status:** published on 2026-12-17 — the owner requested this release on 2026-12-17.
 **Previous release:** 0.10.0 (rule security posture, provable audit verdicts, mutation audit and the
 opt-in management domain).
 **Target appliance:** Sophos Firewall 23, **SFOS 23.0.0 GA-Build371**.
@@ -146,11 +146,14 @@ The server is stateless: rolling back changes no appliance configuration and no 
       measurements.
 - [x] `docs/release/RELEASE-0.10.1.md` is this document.
 - [x] Local gates green on this branch — see the gate record below.
-- [ ] CI green on the merge commit.
-- [ ] Tag `v0.10.1` on the merge commit; the Docker workflow publishes `0.10.1`, `0.10` and
+- [x] CI green on the merge commit (`cf9c977`; Tests 3.11–3.14, Lint, clean wheel, dependency
+      audit, Semgrep and Docker build passed).
+- [x] Tag `v0.10.1` on the merge commit; the Docker workflow published `0.10.1`, `0.10` and
       `latest`.
-- [ ] GitHub release with these notes.
-- [ ] Post-publish: image tags present; the container build and STDIO smoke test ran green in CI.
+- [x] GitHub release with these notes:
+      <https://github.com/lordraiden/sophos-firewall-mcp/releases/tag/v0.10.1>.
+- [x] Post-publish: image tags present (`0.10.1`, `0.10`, `latest`); the container build and STDIO
+      smoke test ran green in CI.
 
 **Gate record (this branch, after the version bump):**
 

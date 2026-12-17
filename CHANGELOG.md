@@ -5,6 +5,40 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-12-17
+
+**Minor release: the catalog no longer publishes each tool's `outputSchema` by default.** The
+schemas were **270,051 bytes of the 526,432-byte catalog** (51%), so the default `tools/list`
+response drops to **254,434 bytes** (about 64k tokens instead of 131k). The server still validates
+every result against its output model and still returns `structuredContent`; only the published
+schema is hidden. A schema-aware deployment restores the previous contract with
+`SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true` (526,277 bytes). No tool is renamed or removed, no argument
+changes and no result shape changes.
+
+### Changed
+
+- **`outputSchema` is opt-in (`config.py`, `server.py`, `tools/sdk_compat.py`)**: the new
+  `Settings.publish_output_schemas` (default `false`, env `SOPHOS_PUBLISH_OUTPUT_SCHEMAS`) decides
+  whether the trimmed schemas are published. The default calls
+  `suppress_registered_output_schemas`, which shadows only the `Tool.output_schema` cached
+  property; `FuncMetadata.output_schema` stays intact, so the SDK keeps validating returns and
+  emitting `structuredContent`. Setting `false` therefore saves the catalog bytes without turning a
+  structured result into text. `scripts/measure_catalog.py` gained `--output-schemas` to measure
+  both modes.
+- **`__version__` is no longer a stale literal (`__init__.py`)**: it is read from
+  `importlib.metadata.version("sophos-firewall-mcp-server")`, the same source `serverInfo` uses, and
+  falls back to `0+unknown` only in an uninstalled source tree. A test now compares it with
+  `pyproject.toml`.
+- **The clone-name error no longer suggests an argument clone does not have
+  (`models/firewall.py`)**: the shared `WebUiRuleName` message now says "use a shorter name"
+  without pointing at `description`, which `firewall_rule_clone` does not accept.
+
+### Documentation
+
+- `README.md`, `docs/CATALOG-SIZE.md` and `.env.example` document the new setting and the
+  254,434-byte default catalog; the 0.10.1 release notes now record the published tag, CI result,
+  release URL and image tags.
+
 ## [0.10.1] - 2026-12-17
 
 **Patch release: a new firewall-rule name is bounded to the WebUI's 50 editable characters.**
