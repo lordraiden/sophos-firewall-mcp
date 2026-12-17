@@ -284,6 +284,7 @@ async def test_every_paginated_tool_publishes_the_page_descriptions():
         verify_ssl=False,
         timeout=5.0,
         read_only_mode=False,
+        publish_output_schemas=True,
     )
     tools = await create_server(settings).list_tools()
 
@@ -362,6 +363,7 @@ async def _published_output_schemas() -> dict[str, dict[str, Any]]:
         verify_ssl=False,
         timeout=5.0,
         read_only_mode=False,
+        publish_output_schemas=True,
     )
     tools = await create_server(settings).list_tools()
     schemas: dict[str, dict[str, Any]] = {}

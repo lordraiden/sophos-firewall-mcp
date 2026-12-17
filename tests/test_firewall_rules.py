@@ -110,6 +110,7 @@ def make_settings(**overrides: Any) -> Settings:
         "verify_ssl": False,
         "timeout": 5.0,
         "read_only_mode": False,
+        "publish_output_schemas": True,
     }
     values.update(overrides)
     return Settings(**values)

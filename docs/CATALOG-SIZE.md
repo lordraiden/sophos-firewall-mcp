@@ -96,12 +96,28 @@ release commit:
 unchanged. The management-only surface is byte-identical (its firewall tools are not selected);
 adding it to the default now costs the same 29,029 bytes. The output-schema slice is unchanged.
 
+**0.11.0 — outputSchema becomes opt-in.** The default catalog omits every tool's published
+output schema. The registry keeps the model metadata, so the SDK still validates each result and
+returns `structuredContent`; only `tools/list` changes. The default measures **254,434 bytes**
+(**−271,998, −51.7%** against 0.10.1's 526,432):
+
+| Surface | Tools | Input | Output | Descriptions | Envelope | Total wire line |
+|---|---:|---:|---:|---:|---:|---:|
+| Default (unset setting) | 112 | 194,610 | 0 | 40,595 | 19,229 | 254,434 |
+| `management` only | 14 | 4,429 | 0 | 5,369 | 2,321 | 12,119 |
+| Default + `management` (all seven) | 126 | 199,039 | 0 | 45,964 | 21,447 | 266,450 |
+
+`SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true` restores the 0.10.x contract with the trimmed schemas:
+**526,277 bytes** for the default (output 270,051), **29,132** for management only and **555,306**
+for all seven. The 155-byte difference from 0.10.1's 526,432 is the shorter clone-name explanation
+in the input schema. Measure the opt-in mode with `scripts/measure_catalog.py --output-schemas`.
+
 **Output-schema cap.** `tests/test_catalog_size.py` bounds the output-schema slice separately
 because it is the largest component and the trim's main target. The bound moved from **260,000 to
 275,000 bytes** in 0.10.0 for the deliberate #93/#94/#98 additions; the measured output slice is
-**270,051 bytes**, leaving 4,949 bytes of headroom. The total budget stays at
-`MEASURED_CATALOG_BYTES = 493,965` with a 10% growth limit (538,461 bytes); 526,432 bytes is within
-it.
+**270,051 bytes** when published, leaving 4,949 bytes of headroom; the default publishes no output
+slice. The total budget stays at `MEASURED_CATALOG_BYTES = 493,965` with a 10% growth limit
+(538,461 bytes); the full-schema mode measures 526,277 and the default 254,434, both within it.
 
 The before/after table above is the historical comparison measured on the commit that introduced the
 output-schema trim (0.8.0); the 0.9.1 catalog was 494,055 bytes after its +36-byte description
@@ -184,7 +200,8 @@ The catalog is static for the process lifetime, so a client should:
 3. Use `SOPHOS_READ_ONLY_MODE=true` to publish 74 tools instead of 112 when the deployment
    only inspects.
 4. Use `SOPHOS_TOOL_DOMAINS` to publish only the domains the deployment needs.
-   `SOPHOS_TOOL_DOMAINS=management` publishes the 14 read-only management tools (29,132 bytes);
-   `SOPHOS_TOOL_DOMAINS=firewall,nat` publishes 14 tools.
+   `SOPHOS_TOOL_DOMAINS=management` publishes the 14 read-only management tools (12,119 bytes
+   by default, 29,132 with output schemas); `SOPHOS_TOOL_DOMAINS=firewall,nat` publishes 14
+   tools and 89,037 bytes by default.
 5. Read `sophos://conventions` and the analysis prompts instead of loading the whole
    catalog when the client only needs the calling convention or a workflow.

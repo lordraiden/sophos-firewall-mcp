@@ -17,13 +17,14 @@ It is not the Sophos Central Firewall Management API: the only backend is
 `https://<SOPHOS_HOST>:<SOPHOS_PORT>/api/firewall-config/v1` on the appliance itself, authenticated with a
 Bearer API key.
 
-> **0.10.1 is the current release.** It fixes a rule-name mismatch that 0.10.0 inherited from the
-> REST contract: a rule name may be 60 characters on the wire, but the WebUI field that edits a rule
-> stops at 50, so a longer rule was created and then could not be saved in the WebUI.
-> `firewall_rule_create`, the `firewall_rule_update` rename and `firewall_rule_clone` now reject a
-> longer **new** name before contacting the appliance; reads, deletes and the identifiers of existing
-> rules still accept 60, so a legacy overlong rule remains manageable. No tool is renamed or removed:
-> the default surface stays at **112 tools** and the catalog is **526,432 bytes**. **0.10.0** closed
+> **0.11.0 is the current release.** It stops publishing each tool's `outputSchema` in `tools/list`
+> by default. The schemas were **270 KB of the 526 KB catalog**, and the server still validates every
+> result against its output model and returns `structuredContent`; only the model-facing schema is
+> hidden. The default catalog drops from **526,432 to 254,434 bytes** (about **64k tokens** instead
+> of 131k) with the same 112 tools, arguments and results. A schema-aware deployment can restore the
+> previous contract with `SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true` (526,277 bytes). No tool is renamed or
+> removed. **0.10.1** bounded a new firewall-rule name to the WebUI's 50 editable characters while
+> reads, deletes and existing-rule identifiers keep the 60-character contract. **0.10.0** closed
 > seven issues (#92–#98): opt-in rule security posture
 > (`include: ["security_features"]`), a `view: "summary"` triage view for `firewall_rule_list`,
 > `position: null` on filtered rule lists, an `explain_connectivity` that refuses verdicts it cannot
@@ -44,7 +45,8 @@ Bearer API key.
 > Sophos wire names); 0.5.0 unified every published *input* parameter on snake_case; 0.4.0 was the
 > breaking, REST-only migration: the XML transport, the XML credentials, the raw XML tool, the
 > semantic router and FastEmbed are gone, with no compatibility mode. See
-> [`CHANGELOG.md`](CHANGELOG.md), the [0.10.1 release notes](docs/release/RELEASE-0.10.1.md), the
+> [`CHANGELOG.md`](CHANGELOG.md), the [0.11.0 release notes](docs/release/RELEASE-0.11.0.md), the
+> [0.10.1 release notes](docs/release/RELEASE-0.10.1.md), the
 > [0.10.0 release notes](docs/release/RELEASE-0.10.0.md), the
 > [0.9.1 release notes](docs/release/RELEASE-0.9.1.md), the
 > [0.9.0 release notes](docs/release/RELEASE-0.9.0.md), the
@@ -427,27 +429,26 @@ fall back to the `content` text block otherwise; never parse both.
 
 ## Context cost
 
-`tools/list` returns all **112 default tools in a single response**: **526,432 bytes** on the wire
+`tools/list` returns all **112 default tools in a single response**: **254,434 bytes** on the wire
 (the raw JSON-RPC response line over STDIO, including the trailing newline) — roughly
-**131k tokens** at ~4 bytes per token. The four-way split is:
+**64k tokens** at ~4 bytes per token. The four-way split is:
 
 | Component | Bytes | Share |
 |---|---:|---:|
-| Input schemas | 194,765 | 37.0% |
-| Output schemas | 270,051 | 51.3% |
-| Descriptions | 40,595 | 7.7% |
-| Envelope (names, titles, annotations, JSON-RPC wrapper) | 21,021 | 4.0% |
+| Input schemas | 194,610 | 76.5% |
+| Output schemas | 0 | 0.0% |
+| Descriptions | 40,595 | 16.0% |
+| Envelope (names, titles, annotations, JSON-RPC wrapper) | 19,229 | 7.6% |
 
-The default catalog grew by **1,482 bytes (+0.3%)** against 0.10.0 (524,950 bytes): input
-193,660 → 194,765 (+1,105), output unchanged, descriptions 40,218 → 40,595 (+377), envelope
-unchanged. The growth is the 0.10.1 rule-name guard: the 50-character bound and its explanation
-on the create, rename and clone schemas. The 0.10.0 growth against 0.9.1 remains **30,895 bytes
-(+6.3%)**: input 191,630 → 193,660 (+2,030), output 242,915 → 270,051 (+27,136), descriptions
-38,489 → 40,218 (+1,729), from the deliberate 0.10.0 schema additions (`include`/posture fields
-for #93, `confirmation` for #94, `view`/`requiresAuthentication` for #98); the output-schema bound
-moved from 260,000 to 275,000 for the 270,051 bytes measured.
+**`outputSchema` is opt-in as of 0.11.0.** The default omits the published output schema, which is
+**271,998 bytes smaller** than the 0.10.1 catalog (526,432 bytes) with the same 112 tools, the same
+arguments and the same results: the server still validates every return value against its output
+model and returns `structuredContent`. Set `SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true` to publish the
+trimmed schemas again; that mode measures **526,277 bytes** (input 194,610 / output 270,051 /
+descriptions 40,595 / envelope 21,021). The 0.10.1 full-schema catalog was 526,432; the 155-byte
+change is the shorter clone-name explanation in the input schema.
 
-The output schemas are still the largest part, but the 0.8.0 catalog trim removed **133,883
+The 0.8.0 catalog trim (still applied when schemas are published) removed **133,883
 bytes (−21.3%)** from the pre-trim baseline measured with the same script (627,848
 bytes): the repeated `$defs` model
 docstrings and field descriptions (the same `ObjectRef` definition appeared 64 times and
@@ -456,15 +457,17 @@ trim is annotation-only: every `required`, `enum`, `const`, `type`, `format`, `$
 nullability and alias is unchanged, and the SDK still validates `structuredContent`
 against the output model. `Pages` and `FirewallRuleOutput` keep their field descriptions
 because they document the `total`/`items` trap and the 1-based position. The measurement
-is reproducible with `scripts/measure_catalog.py`; the full method and the before/after
-table are in [`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md).
+is reproducible with `scripts/measure_catalog.py`; add `--output-schemas` for the opt-in full
+mode. The full method and the before/after table are in
+[`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md).
 
 The opt-in `management` domain is measured separately: a management-only selection publishes
-**14 tools** and **29,132 bytes** of catalog (4,429 input, 16,789 output, 5,369 descriptions,
-2,545 envelope), so it loads about **7k tokens** instead of 131k. All seven domains publish
-**126 tools** and **555,461 bytes** (199,194 input, 286,840 output, 45,964 descriptions,
-23,463 envelope) — **29,029 bytes** more than the default surface. The numbers are measured on the
-0.10.1 release commit, recorded in [`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md) and reproducible
+**14 tools** and **12,119 bytes** of catalog (4,429 input, 5,369 descriptions, 2,321 envelope),
+about **3k tokens** with the default. With `--output-schemas` it is 29,132 bytes (16,789 output).
+All seven domains publish **126 tools** and **266,450 bytes** with the default (199,039 input,
+45,964 descriptions, 21,447 envelope), or **555,306 bytes** with output schemas. The numbers are
+measured on the 0.11.0 release commit, recorded in [`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md)
+and reproducible
 with `scripts/measure_catalog.py --domains management` and
 `scripts/measure_catalog.py --domains firewall,nat,objects,users,network,audit,management`.
 
@@ -487,8 +490,9 @@ The catalog is static for the process lifetime, so:
   deployment only inspects.
 - **Use domain selection** (`SOPHOS_TOOL_DOMAINS`) to publish only the domains the deployment needs:
   `SOPHOS_TOOL_DOMAINS=firewall,nat` publishes 14 tools, and adding `SOPHOS_READ_ONLY_MODE=true`
-  publishes 4. `SOPHOS_TOOL_DOMAINS=management` publishes the 14 read-only management tools (~29 KB,
-  ~7k tokens). See [Domain selection](#domain-selection).
+  publishes 4. `SOPHOS_TOOL_DOMAINS=management` publishes the 14 read-only management tools (12 KB,
+  ~3k tokens by default; 29 KB, ~7k tokens with `SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true`). See
+  [Domain selection](#domain-selection).
 - The server publishes **4 resources** (`sophos://api/surface`, `sophos://coverage`,
   `sophos://read-only-policy`, `sophos://conventions`) and up to **3 prompts** (`audit_firewall`,
   `explain_flow`, `find_unused_objects`), so a client can read the contract and the conventions
@@ -502,7 +506,7 @@ flat arguments removed a further 32,247 bytes — on top of the earlier trim tha
 
 ## Configuration
 
-The server reads exactly these thirteen environment variables. There are no XML-era settings.
+The server reads exactly these fourteen environment variables. There are no XML-era settings.
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
@@ -519,6 +523,7 @@ The server reads exactly these thirteen environment variables. There are no XML-
 | `SOPHOS_READ_ONLY_MODE` | no | `false` | When `true`, mutation tools are not registered at all. The application default is `false`; the shipped `.env.example` and `docker-compose.yml` default to `true`. |
 | `SOPHOS_CONFIRMATION_MODE` | no | `required` | How a high-risk mutation handles a client that cannot answer a form-mode confirmation: `required` fails closed, `auto` lets that client proceed unconfirmed while capable clients are still asked. `auto` is a deliberate compatibility opt-out; see [Mutation risk policy](#mutation-risk-policy). |
 | `SOPHOS_TOOL_DOMAINS` | no | unset (all six default domains) | Comma-separated allowlist of the domains to publish: the six default identifiers `firewall`, `nat`, `objects`, `users`, `network`, `audit`, plus the opt-in read-only `management`. Unset publishes the complete 112-tool default surface; `management` is published only when named. See [Domain selection](#domain-selection). |
+| `SOPHOS_PUBLISH_OUTPUT_SCHEMAS` | no | `false` | When `true`, publish each tool's trimmed `outputSchema` in `tools/list` (526,277 bytes instead of 254,434). It is off by default because the schemas are the largest catalog component; the server still validates results and returns `structuredContent` either way. See [Context cost](#context-cost). |
 
 Exactly one of `SOPHOS_API_KEY` / `SOPHOS_API_KEY_FILE` must be set; setting both is a startup error. The
 key is held as a `SecretStr` and never appears in logs, errors, `repr` or tool output. Environment proxy
@@ -576,7 +581,7 @@ Desktop's `claude_desktop_config.json`, or the equivalent in Cursor / Antigravit
         "-e", "SOPHOS_VERIFY_SSL",
         "-e", "SOPHOS_MAX_CONCURRENCY",
         "-e", "SOPHOS_READ_ONLY_MODE",
-        "ghcr.io/lordraiden/sophos-firewall-mcp:0.10.1"
+        "ghcr.io/lordraiden/sophos-firewall-mcp:0.11.0"
       ],
       "env": {
         "SOPHOS_HOST": "192.168.1.1",
@@ -651,7 +656,7 @@ The image is published to GHCR as **`ghcr.io/lordraiden/sophos-firewall-mcp`**.
 
 | Tag | Meaning |
 |---|---|
-| `0.10.1`, `0.10` | Stable release tags, published only from an approved release. |
+| `0.11.0`, `0.11` | Stable release tags, published only from an approved release. |
 | `latest` | Moved **only** by an approved release promotion — never by a push to `main`. |
 | `main`, `sha-<short>` | Development builds from `main`. Not a release; no stability guarantee. |
 
@@ -666,7 +671,7 @@ docker run -i --rm \
   -e SOPHOS_API_KEY_FILE=/run/secrets/sophos_api_key \
   -e SOPHOS_VERIFY_SSL=true \
   -v "$PWD/sophos_api_key:/run/secrets/sophos_api_key:ro" \
-  ghcr.io/lordraiden/sophos-firewall-mcp:0.10.1
+  ghcr.io/lordraiden/sophos-firewall-mcp:0.11.0
 ```
 
 `docker-compose.yml` in this repository is a REST-only reference: it passes the same variables, keeps
@@ -762,8 +767,9 @@ SOPHOS_TOOL_DOMAINS=management
 SOPHOS_READ_ONLY_MODE=true
 ```
 
-That publishes the 14 read-only management tools and nothing else (`tools/list` is about 29 KB
-instead of 524 KB) and answers: who can administer the firewall and with which profile, whether
+That publishes the 14 read-only management tools and nothing else (`tools/list` is about 12 KB
+instead of 254 KB by default; 29 KB instead of 526 KB with output schemas) and answers: who can
+administer the firewall and with which profile, whether
 WAN-side management access and MFA are restricted, whether the appliance is patched and patterns are
 current, whether security logs leave the box, and whether DoS protection is applied. It cannot list
 or change firewall rules, NAT, objects or users; select the traffic-plane domains for that. The
@@ -991,12 +997,14 @@ policy, including the threat model and residual risk, is in
   every item reports `position: null`; a single-object read or write also reports `null`. `null`
   means "not derivable here", never "first rule" — page through the unfiltered list when global
   order matters.
-- **`firewall_rule_list`'s `outputSchema` stays the full page shape.** With `view: "summary"` the
-  result carries only the triage members, which are a strict subset of the full projection plus
-  `requiresAuthentication` (already declared by the full schema), so the result validates against
-  the published schema; the schema itself is not narrowed to the summary fields and the full rule
-  stays the contract. A summary is for triage: read the rule in full before cloning or mutating it,
-  and `include` together with `view: "summary"` is rejected before any request.
+- **`firewall_rule_list`'s published `outputSchema`, when enabled, stays the full page shape.** With
+  `view: "summary"` the result carries only the triage members, which are a strict subset of the
+  full projection plus `requiresAuthentication` (already declared by the full schema), so the
+  result validates against the published schema; the schema itself is not narrowed to the summary
+  fields and the full rule stays the contract. A summary is for triage: read the rule in full
+  before cloning or mutating it, and `include` together with `view: "summary"` is rejected before
+  any request. This applies when `SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true`; the default publishes no
+  output schema at all.
 - **The mutation audit log does not record calls the MCP SDK rejects.** A schema-invalid argument,
   a transport with no back channel, or a rejected multi-round resume state fails before the
   handler runs and writes no audit record. The gate's own fail-closed decision and every
@@ -1040,6 +1048,9 @@ documented in [`docs/live-evidence/README.md`](docs/live-evidence/README.md).
   access and phase reviews.
 - [Live evidence](docs/live-evidence/) — what was verified against a real appliance, and what was
   deferred with a reason.
+- [Release notes 0.11.0](docs/release/RELEASE-0.11.0.md) — the release that makes `outputSchema`
+  opt-in and drops the default catalog from 526,432 to 254,434 bytes, with its rollback plan and
+  publication checklist.
 - [Release notes 0.10.1](docs/release/RELEASE-0.10.1.md) — the patch release that bounds a new
   firewall rule name to the WebUI's 50 editable characters, with its rollback plan and publication
   checklist.

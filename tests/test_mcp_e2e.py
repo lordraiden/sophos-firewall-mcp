@@ -71,15 +71,17 @@ PROTOCOL_ERAS = (
 
 
 def make_settings(*, read_only: bool = False, **overrides: Any) -> Settings:
-    return Settings(
-        host=HOST,
-        port=4444,
-        api_key=KEY,
-        verify_ssl=False,
-        timeout=5.0,
-        read_only_mode=read_only,
-        **overrides,
-    )
+    values: dict[str, Any] = {
+        "host": HOST,
+        "port": 4444,
+        "api_key": KEY,
+        "verify_ssl": False,
+        "timeout": 5.0,
+        "read_only_mode": read_only,
+        "publish_output_schemas": True,
+    }
+    values.update(overrides)
+    return Settings(**values)
 
 
 def make_server(*, read_only: bool = False, **overrides: Any) -> MCPServer[AppContext]:
@@ -282,6 +284,37 @@ async def test_a_read_tool_returns_structured_content_matching_its_schema():
     # content still sees the result.
     assert isinstance(result.content, list)
     assert result.content[0].type == "text"
+    assert "LAN to WAN" in result.content[0].text
+
+
+async def test_a_read_tool_still_returns_structured_content_without_a_published_schema():
+    """The default hides outputSchema but must keep the structured result and validation."""
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{BASE}/firewall/rules/ipv4").mock(
+            return_value=httpx.Response(
+                200,
+                json={
+                    "items": [
+                        {
+                            "id": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+                            "name": "LAN to WAN",
+                            "ruleType": "firewall",
+                            "enabled": True,
+                        }
+                    ],
+                    "pages": {"current": 1, "size": 50, "maxSize": 100},
+                },
+            )
+        )
+        async with Client(make_server(publish_output_schemas=False)) as client:
+            tools = (await client.list_tools()).tools
+            result = await client.call_tool("firewall_rule_list", {"ip_family": "ipv4"})
+
+    tool = next(candidate for candidate in tools if candidate.name == "firewall_rule_list")
+    assert tool.output_schema is None
+    assert result.is_error is False
+    assert isinstance(result.structured_content, dict)
+    assert result.structured_content["items"][0]["name"] == "LAN to WAN"
     assert "LAN to WAN" in result.content[0].text
 
 

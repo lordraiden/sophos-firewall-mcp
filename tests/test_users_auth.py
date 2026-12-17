@@ -151,6 +151,7 @@ def make_settings(*, read_only: bool = False) -> Settings:
         verify_ssl=False,
         timeout=5.0,
         read_only_mode=read_only,
+        publish_output_schemas=True,
     )
 
 

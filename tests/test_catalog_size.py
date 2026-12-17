@@ -30,6 +30,7 @@ from pydantic import TypeAdapter
 
 from sophos_firewall_mcp.config import Settings
 from sophos_firewall_mcp.models.common import trim_published_output_schema
+from sophos_firewall_mcp.models.firewall import FirewallRuleOutput
 from sophos_firewall_mcp.server import create_server
 
 #: ``jsonschema`` is a transitive dependency of ``mcp``, not a declared dev dependency;
@@ -74,7 +75,7 @@ GETTER_SENTENCES = (
 )
 
 
-def _settings() -> Settings:
+def _settings(*, publish_output_schemas: bool = True) -> Settings:
     """Valid settings for a server that never contacts the appliance."""
     return Settings(
         host="fw.example.com",
@@ -83,6 +84,7 @@ def _settings() -> Settings:
         verify_ssl=False,
         timeout=5.0,
         read_only_mode=False,
+        publish_output_schemas=publish_output_schemas,
     )
 
 
@@ -314,3 +316,55 @@ async def test_the_pinned_output_annotations_survive_the_trim() -> None:
     ]["position"]
     assert "1-based evaluation position" in position["description"]
     assert position["default"] is None
+
+
+async def test_output_schemas_are_not_published_by_default() -> None:
+    """The default catalog omits outputSchema but keeps the runtime metadata.
+
+    ``tools/list`` must not carry the 270 KB of schemas, while
+    ``FuncMetadata.output_schema`` still exists so the SDK keeps validating results and
+    returning ``structuredContent``. This is the distinction the suppression relies on.
+    """
+    server = create_server(_settings(publish_output_schemas=False))
+    tools = list(await server.list_tools())
+
+    assert len(tools) == 112
+    assert all(tool.output_schema is None for tool in tools)
+    for internal in server._tool_manager.list_tools():
+        assert internal.fn_metadata.output_schema is not None, internal.name
+
+    result = ListToolsResult(tools=tools)
+    wire = (
+        '{"jsonrpc":"2.0","id":1,"result":'
+        + result.model_dump_json(by_alias=True, exclude_none=True)
+        + "}\n"
+    )
+    total = len(wire.encode("utf-8"))
+    assert total < 300_000, total
+
+
+async def test_output_schemas_are_published_when_explicitly_requested() -> None:
+    """The previous contract is one setting away: every tool carries its trimmed schema."""
+    server = create_server(_settings(publish_output_schemas=True))
+    tools = list(await server.list_tools())
+
+    assert len(tools) == 112
+    assert all(tool.output_schema is not None for tool in tools)
+    assert sum(len(_compact(tool.output_schema)) for tool in tools) > 250_000
+
+
+def test_structured_content_survives_without_a_published_output_schema() -> None:
+    """Suppressing the published property must not disable structured output."""
+    server = create_server(_settings(publish_output_schemas=False))
+    tool = next(
+        internal
+        for internal in server._tool_manager.list_tools()
+        if internal.name == "firewall_rule_get"
+    )
+
+    result = tool.fn_metadata.convert_result(
+        FirewallRuleOutput(name="allow-lan-to-wan", ipFamily="ipv4")
+    )
+
+    assert result.structured_content is not None
+    assert result.structured_content["name"] == "allow-lan-to-wan"

@@ -60,19 +60,22 @@ def _compact(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
-async def measure(domains: tuple[str, ...] | None = None) -> dict[str, int]:
+async def measure(
+    domains: tuple[str, ...] | None = None, *, publish_output_schemas: bool = False
+) -> dict[str, int]:
     """Return the four-way split and the total wire size of the published catalog."""
     # `--domains` was already resolved by `validate_tool_domains`, so the unvalidated
     # `model_copy` update cannot introduce an unknown or repeated identifier.
-    settings = (
-        _MEASUREMENT_SETTINGS
-        if domains is None
-        else _MEASUREMENT_SETTINGS.model_copy(update={"tool_domains": domains})
+    base = _MEASUREMENT_SETTINGS.model_copy(
+        update={"publish_output_schemas": publish_output_schemas}
     )
+    settings = base if domains is None else base.model_copy(update={"tool_domains": domains})
     server = create_server(settings)
     tools = list(await server.list_tools())
     input_bytes = sum(len(_compact(tool.input_schema)) for tool in tools)
-    output_bytes = sum(len(_compact(tool.output_schema)) for tool in tools)
+    output_bytes = sum(
+        len(_compact(tool.output_schema)) for tool in tools if tool.output_schema is not None
+    )
     description_bytes = sum(len(tool.description or "") for tool in tools)
     result = ListToolsResult(tools=tools)
     result_json = result.model_dump_json(by_alias=True, exclude_none=True)
@@ -113,13 +116,21 @@ def main() -> None:
             "SOPHOS_TOOL_DOMAINS rules); default: the complete default surface"
         ),
     )
+    parser.add_argument(
+        "--output-schemas",
+        action="store_true",
+        help=(
+            "measure the opt-in surface that publishes each tool's outputSchema "
+            "(SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true); off by default"
+        ),
+    )
     args = parser.parse_args()
     try:
         domains = _selected_domains(args.domains)
     except ConfigurationError as exc:
         print(f"error: {exc}", file=sys.stderr)
         raise SystemExit(2) from exc
-    metrics = asyncio.run(measure(domains))
+    metrics = asyncio.run(measure(domains, publish_output_schemas=args.output_schemas))
     if args.json:
         print(json.dumps(metrics, indent=2, sort_keys=True))
         return

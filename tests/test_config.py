@@ -51,6 +51,7 @@ def test_from_env_defaults() -> None:
     assert settings.verify_ssl is True
     assert settings.timeout == DEFAULT_TIMEOUT == 30.0
     assert settings.read_only_mode is False
+    assert settings.publish_output_schemas is False
     assert settings.ca_bundle is None
     assert settings.api_key_file is None
     assert settings.api_key.get_secret_value() == KEY
@@ -132,6 +133,7 @@ def test_settings_expose_only_the_documented_fields() -> None:
         "invocation_burst",
         "tool_domains",
         "confirmation_mode",
+        "publish_output_schemas",
     }
 
 
@@ -382,6 +384,23 @@ def test_invalid_verify_ssl_is_rejected() -> None:
 def test_invalid_read_only_mode_is_rejected() -> None:
     with pytest.raises(ConfigurationError):
         Settings.from_env(env(SOPHOS_READ_ONLY_MODE="sometimes"))
+
+
+@pytest.mark.parametrize("raw", ["true", "1", "yes", "on"])
+def test_publish_output_schemas_can_be_opted_into(raw: str) -> None:
+    assert Settings.from_env(env(SOPHOS_PUBLISH_OUTPUT_SCHEMAS=raw)).publish_output_schemas
+
+
+@pytest.mark.parametrize("raw", ["false", "0", "no", "off"])
+def test_publish_output_schemas_can_be_disabled_explicitly(raw: str) -> None:
+    assert not Settings.from_env(env(SOPHOS_PUBLISH_OUTPUT_SCHEMAS=raw)).publish_output_schemas
+
+
+def test_invalid_publish_output_schemas_is_rejected() -> None:
+    with pytest.raises(ConfigurationError) as info:
+        Settings.from_env(env(SOPHOS_PUBLISH_OUTPUT_SCHEMAS="sometimes"))
+
+    assert "publish_output_schemas" in str(info.value)
 
 
 def test_confirmation_mode_defaults_to_required() -> None:

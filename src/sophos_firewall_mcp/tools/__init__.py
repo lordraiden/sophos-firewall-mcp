@@ -45,6 +45,7 @@ from sophos_firewall_mcp.tools.sdk_compat import (
     registered_read_only_tool_names,
     registered_tool_count,
     registered_tool_names,
+    suppress_registered_output_schemas,
     trim_registered_output_schemas,
 )
 
@@ -81,6 +82,7 @@ __all__ = [
     "registered_tool_names",
     "registered_tool_risks",
     "require_confirmation",
+    "suppress_registered_output_schemas",
     "trim_registered_output_schemas",
     "tool_error",
 ]
