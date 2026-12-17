@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.1] - 2026-12-17
+
+**Patch release: a new firewall-rule name is bounded to the WebUI's 50 editable characters.**
+The REST contract accepts names up to 60 characters, but the WebUI field that edits a rule stops
+at 50: a longer rule was created successfully and then could not be saved in the WebUI.
+`firewall_rule_create`, the `firewall_rule_update` rename and `firewall_rule_clone` now reject a
+longer **new** name before any request. No tool is renamed or removed; reads, deletes and the
+identifiers of existing rules keep the 60-character contract, so a legacy overlong rule remains
+addressable and can still be disabled or removed.
+
+### Fixed
+
+- **A rule name the SFOS WebUI cannot edit is rejected before it is created
+  (`models/firewall.py`, `tools/firewall_rules.py`)**: `MAX_WEBUI_RULE_NAME_LENGTH = 50` and the
+  `WebUiRuleName` type bound every name that creates a rule — both `firewall_rule_create`
+  families, a rename through `firewall_rule_update`, and `firewall_rule_clone`. The bound is
+  published as `maxLength: 50` in the input schema, and a `BeforeValidator` turns a longer value
+  into the sanitized model-facing error
+  `name must be at most 50 characters long because the Sophos WebUI cannot edit a longer rule name,
+  although the REST API accepts 60; shorten the name and put the detail in description`, so the
+  failure names the cause instead of surfacing later in the WebUI. `RuleName`, `idOrName`, reads
+  and deletes keep `MAX_RULE_NAME_LENGTH = 60`: a rule created by another client with a longer name
+  stays readable and removable. Tests cover 50/51 characters on both create families, the rename,
+  clone, the published schema and the 60-character legacy path.
+
 ## [0.10.0] - 2026-12-16
 
 **Minor release: the read path can verify a rule's security posture, the connectivity audit
