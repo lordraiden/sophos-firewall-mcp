@@ -50,6 +50,7 @@ from pydantic import (
     AfterValidator,
     AliasChoices,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
@@ -119,6 +120,7 @@ __all__ = [
     "UserAuthentication",
     "UserAuthenticationOutput",
     "UsersOrGroupsOutput",
+    "WebUiRuleName",
     "ZoneMatch",
     "ZoneMatchOutput",
     "ZoneName",
@@ -129,6 +131,15 @@ __all__ = [
 
 #: ``maxLength`` of a rule/object name in the audited contract.
 MAX_RULE_NAME_LENGTH = 60
+
+#: The WebUI's editable rule-name limit.
+#:
+#: The REST contract allows 60 characters (``MAX_RULE_NAME_LENGTH``), but the WebUI field
+#: that edits a rule stops at 50: a longer rule is created successfully and then cannot be
+#: saved there. Only a name that **creates** a rule uses this bound; reads, deletes and the
+#: identifiers of existing rules keep ``RuleName``, so a legacy overlong rule stays
+#: addressable and can still be disabled or removed.
+MAX_WEBUI_RULE_NAME_LENGTH = 50
 
 #: ``maxLength`` of a rule description in the audited contract.
 MAX_DESCRIPTION_LENGTH = 255
@@ -144,6 +155,40 @@ ZONE_NAME_PATTERN = r"^[a-zA-Z1-9][a-zA-Z0-9_]*$"
 
 #: A rule name: the documented ``sfos-object-name`` format, at most 60 characters.
 RuleName = Annotated[ObjectName, Field(min_length=1, max_length=MAX_RULE_NAME_LENGTH)]
+
+
+def _reject_name_the_webui_cannot_edit(value: Any) -> Any:
+    """Reject a new rule name longer than the WebUI can edit.
+
+    The REST API would accept up to 60 characters, store the rule and only fail later, in
+    the WebUI, when someone tries to save it. Rejecting here keeps the failure at the call
+    that caused it. The message becomes the sanitized argument error the SDK renders
+    (``name must be at most 50 characters ...``).
+    """
+    if isinstance(value, str) and len(value) > MAX_WEBUI_RULE_NAME_LENGTH:
+        raise ValueError(
+            f"must be at most {MAX_WEBUI_RULE_NAME_LENGTH} characters long because the Sophos "
+            "WebUI cannot edit a longer rule name, although the REST API accepts 60; shorten "
+            "the name and put the detail in description"
+        )
+    return value
+
+
+#: A name for a **new** rule: bounded by what the WebUI can edit, not by the API contract.
+WebUiRuleName = Annotated[
+    ObjectName,
+    BeforeValidator(_reject_name_the_webui_cannot_edit),
+    Field(
+        min_length=1,
+        max_length=MAX_WEBUI_RULE_NAME_LENGTH,
+        description=(
+            "Rule name, at most 50 characters: the Sophos WebUI cannot edit a longer name "
+            "although the REST API accepts 60, so a longer rule would be created and then "
+            "not editable there. Put the detail in description."
+        ),
+    ),
+]
+
 
 #: A zone reference: rule-name format plus the API's zone ``pattern``.
 ZoneName = Annotated[
@@ -706,7 +751,7 @@ class CreateFirewallRuleIpv4Input(_ClosedModel):
     """
 
     ip_family: Literal["ipv4"]
-    name: RuleName
+    name: WebUiRuleName
     description: Description | None = None
     rule_type: Literal["firewall"] = Field(
         default="firewall",
@@ -786,7 +831,7 @@ class CreateFirewallRuleIpv6Input(_ClosedModel):
     """
 
     ip_family: Literal["ipv6"]
-    name: RuleName
+    name: WebUiRuleName
     description: Description | None = None
     rule_type: Literal["firewall"] = Field(
         default="firewall",
@@ -896,7 +941,7 @@ class _UpdateFirewallRuleBase(_ClosedModel):
         validation_alias=AliasChoices("id_or_name", "idOrName"),
         serialization_alias="idOrName",
     )
-    name: RuleName | None = None
+    name: WebUiRuleName | None = None
     description: Description | None = None
     enabled: bool | None = None
     action: FirewallAction | None = None
@@ -1187,7 +1232,7 @@ class CloneFirewallRuleInput(_ClosedModel):
 
     ip_family: IpFamily
     source: ObjectNameOrId
-    name: RuleName
+    name: WebUiRuleName
     position: RulePosition
     reference_item: ObjectReference | None = Field(
         default=None,

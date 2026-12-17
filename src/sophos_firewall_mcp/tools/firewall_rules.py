@@ -676,7 +676,9 @@ def register_firewall_tools(server: MCPServer[AppContext], *, read_only: bool) -
             "defaults to false, so the rule is created disabled unless enabled=true is "
             "passed. position is required (after|before|bottom|top); after and before need a "
             "referenceItem naming the anchor rule. ruleType is always firewall: WAF rules "
-            "are out of scope. Returns the created rule with its applied enabled state."
+            "are out of scope. The name is limited to 50 characters because the Sophos "
+            "WebUI cannot edit a longer name, although the REST API accepts 60. Returns the "
+            "created rule with its applied enabled state."
         ),
         annotations=ADDITIVE_ANNOTATIONS,
         risk=Risk.HIGH,
@@ -703,7 +705,9 @@ def register_firewall_tools(server: MCPServer[AppContext], *, read_only: bool) -
             "updateFirewallRuleIpv6, selected by the required ip_family; JSON Merge Patch). "
             "Only the members supplied are sent; omitted members keep their persisted value, "
             "and an explicit null on an optional member removes it. The rule is identified "
-            "by idOrName. Returns the updated rule."
+            "by idOrName. A new name is limited to 50 characters because the Sophos WebUI "
+            "cannot edit a longer name, although the REST API accepts 60. Returns the updated "
+            "rule."
         ),
         annotations=DESTRUCTIVE_ANNOTATIONS,
         risk=Risk.HIGH,
@@ -811,7 +815,9 @@ def register_firewall_tools(server: MCPServer[AppContext], *, read_only: bool) -
             "createFirewallRuleIpv6) with a new name and position, selected by the required "
             "ip_family. The clone is created disabled unless enabled=true is passed; "
             "read-only members are not copied. position is required and after/before need a "
-            "referenceItem. WAF sources are rejected on the IPv4 rule base."
+            "referenceItem. The clone name is limited to 50 characters because the Sophos "
+            "WebUI cannot edit a longer name, although the REST API accepts 60. WAF sources "
+            "are rejected on the IPv4 rule base."
         ),
         # A clone only adds a rule: the source is read, never modified, so the operation is
         # additive. It is not idempotent because a repeat creates a second copy.
