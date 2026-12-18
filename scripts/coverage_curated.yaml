@@ -498,7 +498,9 @@ composite_tools:
       `createNatRuleIpv4` and adds no endpoint; referenced objects must already
       exist, every reference is validated before any write, `apply=false`
       returns the resolved plan, and a rejected DNAT create removes the
-      firewall rule created by the same call. IPv4 only.
+      firewall rule created by the same call. After a live publication the
+      pair is read back and every coerced, dropped or defaulted member is
+      reported as a warning. IPv4 only.
 
   - name: audit_firewall_rules
     domain: audit
@@ -801,6 +803,17 @@ live_observations:
   - id: firewall_rule_by_name
     statement: "`GET /firewall/rules/ipv4/{name}` works with the real name (spaces and dots, URL-encoded) and returns the full object."
     decision: "Name-or-id path parameters are usable with names; still accept UUIDs."
+  - id: translated_service_stored
+    statement: >-
+      `translatedService` is accepted on a NAT create and **stored**: a rule
+      created with `translatedService: {"name": "<service>"}` reads back with
+      that object, and a later `PATCH` with `translatedService: null` removes
+      it again (observed 18 December 2026 with disposable objects on SFOS
+      23.0.0).
+    decision: >-
+      `publish_wan_service` may send a port translation when the internal port
+      differs; it is no longer contract-only. The publication still reads the
+      created pair back, because a different build could coerce the field.
   - id: dnat_publication_pair
     statement: >-
       An inbound DNAT publication is two rules: a NAT rule with

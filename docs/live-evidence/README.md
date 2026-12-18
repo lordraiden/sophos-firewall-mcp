@@ -13,6 +13,8 @@ for the build that was tested.
   reconstruction (18 December 2026) of how an inbound DNAT publication is
   stored: the rule pair, the `#PortN` interface object and the null
   `linkedFirewallRule`.
+- [`live-hardening-2026-12-18.md`](live-hardening-2026-12-18.md) — read-surface
+  conformance, load and a guarded disposable write run (18 December 2026).
 - `<domain>.md` — one record file per domain, created by the domain issues
   (#27–#32).
 
