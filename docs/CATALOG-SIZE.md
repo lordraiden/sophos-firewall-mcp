@@ -112,12 +112,30 @@ returns `structuredContent`; only `tools/list` changes. The default measures **2
 for all seven. The 155-byte difference from 0.10.1's 526,432 is the shorter clone-name explanation
 in the input schema. Measure the opt-in mode with `scripts/measure_catalog.py --output-schemas`.
 
+**0.12.0 — the WAN service publication.** One composite tool, one narrow list view and two
+behavioural fixes. Measured on the release commit:
+
+| Surface | Tools | Input | Output | Descriptions | Envelope | Total wire line |
+|---|---:|---:|---:|---:|---:|---:|
+| Default (unset setting) | 113 | 201,023 | 0 | 42,789 | 19,430 | 263,242 |
+| Default + `management` (all seven) | 127 | 205,452 | 0 | 48,158 | 21,648 | 275,258 |
+
+`--output-schemas` measures **537,228 bytes** (input 201,023 / output 272,178 / descriptions
+42,789 / envelope 21,238).
+
+**Delta against 0.11.0.** The default grows by **8,808 bytes (+3.5%)**: input 194,610 → 201,023
+(+6,413), descriptions 40,595 → 42,789 (+2,194), envelope 19,229 → 19,430 (+201). The growth is the
+one new tool, its input schema and its description. Its output model is a short summary of each
+created rule rather than two embedded full rule schemas: the full shape measured 546,842 bytes, over
+the 10% budget, and was rejected — a caller reads the appliance's own rule with `firewall_rule_get`
+or `nat_rule_get` when it needs it.
+
 **Output-schema cap.** `tests/test_catalog_size.py` bounds the output-schema slice separately
 because it is the largest component and the trim's main target. The bound moved from **260,000 to
 275,000 bytes** in 0.10.0 for the deliberate #93/#94/#98 additions; the measured output slice is
 **270,051 bytes** when published, leaving 4,949 bytes of headroom; the default publishes no output
 slice. The total budget stays at `MEASURED_CATALOG_BYTES = 493,965` with a 10% growth limit
-(538,461 bytes); the full-schema mode measures 526,277 and the default 254,434, both within it.
+(543,361 bytes); the full-schema mode measures 537,228 and the default 263,242, both within it.
 
 The before/after table above is the historical comparison measured on the commit that introduced the
 output-schema trim (0.8.0); the 0.9.1 catalog was 494,055 bytes after its +36-byte description
@@ -197,7 +215,7 @@ The catalog is static for the process lifetime, so a client should:
 2. Prefer progressive discovery when the client supports it: load a subset of tools on
    demand instead of every definition up front. The MCP client guidance puts the threshold
    at 1–5% of the context window.
-3. Use `SOPHOS_READ_ONLY_MODE=true` to publish 74 tools instead of 112 when the deployment
+3. Use `SOPHOS_READ_ONLY_MODE=true` to publish 74 tools instead of 113 when the deployment
    only inspects.
 4. Use `SOPHOS_TOOL_DOMAINS` to publish only the domains the deployment needs.
    `SOPHOS_TOOL_DOMAINS=management` publishes the 14 read-only management tools (12,119 bytes

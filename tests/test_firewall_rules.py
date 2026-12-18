@@ -1553,6 +1553,78 @@ async def test_summary_rejects_include_before_any_request(router: Any) -> None:
     assert router.calls == []
 
 
+async def test_order_view_returns_only_the_ordering_members(router: Any) -> None:
+    route = router.get(IPV4_COLLECTION).mock(
+        return_value=httpx.Response(
+            200,
+            json=page(
+                [
+                    ipv4_rule(name="allow-dmz", enabled=True, action="accept"),
+                    ipv4_rule(name="block-all", enabled=False, action="drop"),
+                ]
+            ),
+        )
+    )
+
+    result = await call(make_server(), "firewall_rule_list", {"view": "order"})
+
+    assert result.is_error is False
+    assert "view" not in query_of(route)
+    items = result.structured_content["items"]
+    assert [item["position"] for item in items] == [1, 2]
+    assert [item["name"] for item in items] == ["allow-dmz", "block-all"]
+    assert [item["action"] for item in items] == ["accept", "drop"]
+    for item in items:
+        # Nothing the full or summary projection carries leaks into the order view.
+        assert set(item) == {"position", "name", "ipFamily", "enabled", "action"}
+        assert item["ipFamily"] == "ipv4"
+
+
+async def test_order_view_reports_no_position_on_a_filtered_list(router: Any) -> None:
+    router.get(IPV4_COLLECTION).mock(
+        return_value=httpx.Response(200, json=page([ipv4_rule(name="allow-dmz")]))
+    )
+
+    result = await call(
+        make_server(), "firewall_rule_list", {"view": "order", "nameContains": "dmz"}
+    )
+
+    assert result.is_error is False
+    assert result.structured_content["items"][0]["position"] is None
+
+
+async def test_order_view_derives_the_position_across_pages(router: Any) -> None:
+    router.get(IPV4_COLLECTION).mock(
+        return_value=httpx.Response(
+            200, json=page([ipv4_rule(name="rule-25")], current=3, size=10, total=50)
+        )
+    )
+
+    result = await call(make_server(), "firewall_rule_list", {"view": "order", "page": 3})
+
+    assert result.structured_content["items"][0]["position"] == 21
+
+
+async def test_order_view_is_available_for_ipv6(router: Any) -> None:
+    router.get(IPV6_COLLECTION).mock(return_value=httpx.Response(200, json=page([ipv6_rule()])))
+
+    result = await call(make_server(), "firewall_rule_list", {"view": "order"}, family="ipv6")
+
+    assert result.structured_content["items"][0]["ipFamily"] == "ipv6"
+
+
+async def test_order_rejects_include_before_any_request(router: Any) -> None:
+    result = await call(
+        make_server(),
+        "firewall_rule_list",
+        {"view": "order", "include": ["security_features"]},
+    )
+
+    assert result.is_error is True
+    assert "include requires view=full" in result.content[0].text
+    assert router.calls == []
+
+
 async def test_view_full_is_the_default_projection(router: Any) -> None:
     router.get(IPV4_COLLECTION).mock(
         return_value=httpx.Response(200, json=page([ipv4_rule(**security_posture())]))
@@ -1971,11 +2043,18 @@ def test_output_summary_omits_unset_members_but_keeps_position() -> None:
 def test_list_input_view_defaults_to_full_and_rejects_include_with_summary() -> None:
     assert ListFirewallRulesInput(ip_family="ipv4").view == "full"
     assert ListFirewallRulesInput(ip_family="ipv4", view="summary").include == []
+    assert ListFirewallRulesInput(ip_family="ipv4", view="order").include == []
 
     with pytest.raises(ValidationError, match="include requires view=full"):
         ListFirewallRulesInput(
             ip_family="ipv4",
             view="summary",
+            include=["security_features"],
+        )
+    with pytest.raises(ValidationError, match="include requires view=full"):
+        ListFirewallRulesInput(
+            ip_family="ipv4",
+            view="order",
             include=["security_features"],
         )
 

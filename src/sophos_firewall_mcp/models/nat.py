@@ -62,6 +62,7 @@ from sophos_firewall_mcp.models.common import (
     OutputModel,
     validate_object_name,
 )
+from sophos_firewall_mcp.models.firewall import FirewallAction, RulePosition, ZoneName
 from sophos_firewall_mcp.models.objects import serialize_epoch_sentinel
 
 __all__ = [
@@ -108,6 +109,11 @@ __all__ = [
     "NatRuleWire",
     "ObjectRefInput",
     "ObjectRefName",
+    "PublishCreatedRule",
+    "PublishServiceSummary",
+    "PublishWanServiceInput",
+    "PublishWanServiceOutput",
+    "PublishWanServicePlan",
     "ServiceName",
     "ServiceRef",
     "project_nat_rule",
@@ -628,7 +634,13 @@ class _NatRuleCreateBase(BaseModel):
     linked_firewall_rule: NatRuleNameRef | None = Field(
         default=None,
         serialization_alias="linkedFirewallRule",
-        description="Firewall rule to link this NAT rule to.",
+        description=(
+            "Existing firewall rule to link this NAT rule to. It is only a reference: it "
+            "creates no rule and translates nothing, so a NAT rule that carries it must "
+            "also define its translation (translatedDestination and/or translatedService). "
+            "An inbound DNAT publication does not need a link: the admitting firewall rule "
+            "is a separate rule whose destination is the WAN interface object."
+        ),
     )
     original_services_or_groups: NatRuleServicesInput = Field(
         serialization_alias="originalServicesOrGroups", description="Match services."
@@ -636,7 +648,10 @@ class _NatRuleCreateBase(BaseModel):
     translated_service: ServiceRef | None = Field(
         default=None,
         serialization_alias="translatedService",
-        description="Service object to translate to.",
+        description=(
+            'Service object to translate the destination port to, as {"name": ...} of an '
+            "existing service (1-50 characters). Omit it to keep the matched port."
+        ),
     )
     inbound_interfaces: NatRuleInterfacesInput = Field(
         serialization_alias="inboundInterfaces", description="Match inbound interfaces."
@@ -655,8 +670,28 @@ class _NatRuleCreateBase(BaseModel):
 
     @model_validator(mode="after")
     def _check_position(self) -> "_NatRuleCreateBase":
-        """Reject an anchored position without its anchor before any request is sent."""
+        """Reject an anchored position without its anchor before any request is sent.
+
+        ``linkedFirewallRule`` is also checked here: a link without any translation produces
+        an inert all-ANY NAT rule (``kind: unknown``), which is never what a caller wants.
+        ``translated_destination`` lives on the family-specific half, so it is read
+        defensively rather than declared on this base.
+        """
         _require_anchor(self.position, self.reference_item)
+        translated_destination = getattr(self, "translated_destination", None)
+        translated_service = getattr(self, "translated_service", None)
+        if (
+            self.linked_firewall_rule is not None
+            and translated_destination is None
+            and translated_service is None
+        ):
+            raise ValueError(
+                "linked_firewall_rule only references an existing firewall rule and does not "
+                "translate anything: without translated_destination or translated_service the "
+                "created NAT rule matches everything and translates nothing (kind 'unknown'). "
+                "Supply the translation, or use publish_wan_service to create the DNAT rule "
+                "and its admitting firewall rule together."
+            )
         return self
 
 
@@ -888,6 +923,106 @@ class NatRuleMoveInput(BaseModel):
         return self
 
 
+# -- Inputs: publish a WAN service (composite) -----------------------------------------
+
+
+class PublishWanServiceInput(BaseModel):
+    """Input of ``publish_wan_service``: one inbound service, published as a rule pair.
+
+    Publishing a service on a WAN interface takes two rules that have to agree: a DNAT rule
+    that translates the public destination to the internal host, and an accepting firewall
+    rule whose destination is the WAN interface object (``#PortN``) -- not the translated
+    address -- and whose destination zone is the internal zone. Getting either half wrong
+    produces a silent no-match, so this composite derives both from one description of the
+    service.
+
+    Every referenced object must already exist: the interface, the published service, the
+    internal host object and (when it differs) the internal service. The tool never creates
+    or modifies an object, so a typo fails before anything is written instead of leaving a
+    second, half-used object behind.
+
+    ``apply`` defaults to ``false``: the call validates everything and returns the resolved
+    plan without writing. ``apply=true`` creates the firewall rule and then the DNAT rule,
+    and removes the firewall rule again if the DNAT create fails.
+
+    IPv4 only: the IPv6 NAT ``translatedDestination`` has a different shape and is not
+    published by this tool.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: NatRuleName = Field(
+        description="Name of both rules. The two rule bases are separate, so one name is used "
+        "in each; it must not already exist in either base."
+    )
+    description: str | None = Field(
+        default=None, max_length=255, description="Free-text description for both rules."
+    )
+    wan_interface: InterfaceName = Field(
+        description="Existing interface that receives the traffic. It must be in a zone of "
+        "type 'wan'; its system object (#PortN) becomes the firewall rule's destination."
+    )
+    wan_service: ServiceName = Field(
+        description="Existing service object that matches the published port on the WAN side."
+    )
+    internal_host: ObjectRefName = Field(
+        description="Existing IPv4 address object the traffic is translated to."
+    )
+    internal_service: ServiceName | None = Field(
+        default=None,
+        description="Existing service object for the internal port. Omit it when the internal "
+        "port equals the published port; when it differs, it is sent as translatedService.",
+    )
+    destination_zone: ZoneName | None = Field(
+        default=None,
+        description="Zone of the translated destination. Omit it to resolve the zone from the "
+        "interface whose network contains the internal host's address.",
+    )
+    firewall_position: RulePosition = Field(
+        description="Where to insert the firewall rule (after|before|bottom|top). It must "
+        "precede any broader drop rule; after and before need firewall_reference_item."
+    )
+    firewall_reference_item: ObjectRefInput | None = Field(
+        default=None,
+        serialization_alias="firewallReferenceItem",
+        description="Anchor firewall rule for the after/before position.",
+    )
+    nat_position: NatRulePosition = Field(
+        description="Where to insert the DNAT rule (top|bottom|after|before). after and "
+        "before need nat_reference_item."
+    )
+    nat_reference_item: NatRuleNameRef | None = Field(
+        default=None,
+        serialization_alias="natReferenceItem",
+        description="Anchor NAT rule for the after/before position.",
+    )
+    enabled: bool = Field(
+        default=True,
+        description="State of both created rules. A published service is meant to be live, so "
+        "it defaults to true; false stages the pair disabled, so nothing is admitted until "
+        "the rules are enabled deliberately.",
+    )
+    log_traffic: bool = Field(
+        default=True, description="Enable traffic logging on the firewall rule."
+    )
+    apply: bool = Field(
+        default=False,
+        description="false validates and returns the plan without writing; true creates both "
+        "rules. A failed DNAT create removes the firewall rule created by the same call.",
+    )
+
+    @model_validator(mode="after")
+    def _check_positions(self) -> "PublishWanServiceInput":
+        """Reject anchored positions without their anchors before any request is sent."""
+        _require_anchor(self.nat_position, self.nat_reference_item)
+        if self.firewall_position in ("after", "before") and self.firewall_reference_item is None:
+            raise ValueError(
+                "firewall_position 'after' or 'before' requires firewallReferenceItem; use "
+                "'top' or 'bottom' to position without an anchor"
+            )
+        return self
+
+
 # -- Outputs: bounded projections ------------------------------------------------------
 #
 # The field names below are the appliance's wire names (camelCase), like every other output
@@ -1009,9 +1144,10 @@ class NatRuleOutput(MutationResultMixin, _Output):
     position: int | None = Field(
         default=None,
         ge=1,
-        description="1-based evaluation position in the rule base. The list tools derive it "
-        "from the page offset and the item index; get/create/update return null because "
-        "those operations do not expose it.",
+        description="1-based evaluation position in the rule base. Only an unfiltered list "
+        "derives it, from the page offset and the item index; a filtered list, a single-object "
+        "read and a write return null because the position is not derivable there (null never "
+        "means 'first rule').",
     )
     linkedFirewallRule: ObjectRef | None = Field(
         default=None,
@@ -1058,6 +1194,104 @@ class NatRuleMoveOutput(MutationResultMixin, _Output):
     name: str
     position: NatRulePosition
     referenceItem: ObjectRef | None = None
+
+
+class PublishServiceSummary(_Output):
+    """One service object referenced by a publication: its name and first TCP/UDP port."""
+
+    name: str
+    protocol: str | None = Field(
+        default=None, description="Protocol of the first service detail, for example 'tcp'."
+    )
+    destinationPort: int | None = Field(
+        default=None, description="Destination port of the first service detail, if TCP/UDP."
+    )
+
+
+class PublishWanServicePlan(_Output):
+    """What ``publish_wan_service`` resolved before writing anything.
+
+    It names the objects the two rules will reference, the derived WAN interface object and
+    destination zone, and the match the pair is expected to produce. It is returned on a
+    dry run and again with an applied result, so a caller can compare intent and outcome.
+    """
+
+    wanInterface: str = Field(description="WAN interface that receives the traffic.")
+    wanInterfaceObject: str = Field(
+        description="System address object of that interface (#PortN), used as the firewall "
+        "rule's destination and the NAT rule's original destination."
+    )
+    wanZone: str = Field(description="Zone of the WAN interface.")
+    destinationZone: str = Field(description="Zone of the translated destination.")
+    internalHost: str = Field(description="Address object the traffic is translated to.")
+    internalAddress: str = Field(description="IPv4 address of that object.")
+    wanService: PublishServiceSummary = Field(description="Published service object.")
+    internalService: PublishServiceSummary = Field(
+        description="Service object for the internal port; the same object when no port "
+        "translation is requested."
+    )
+    translatesService: bool = Field(
+        description="True when translatedService is sent, i.e. the internal port differs."
+    )
+    firewallPosition: str = Field(description="Insertion point of the firewall rule.")
+    natPosition: str = Field(description="Insertion point of the DNAT rule.")
+    expectedMatch: str = Field(
+        description="The match the pair is expected to produce, in one sentence."
+    )
+
+
+class PublishCreatedRule(_Output):
+    """Identity and applied state of one created rule.
+
+    It is deliberately a summary rather than the full rule projection: the plan already
+    carries everything the caller specified, and publishing two complete rule schemas in a
+    third tool would grow the catalog for every client. Read the full rule with
+    ``firewall_rule_get`` or ``nat_rule_get`` when the appliance's own object is needed.
+    """
+
+    id: str | None = Field(default=None, description="Appliance id of the created rule.")
+    name: str = Field(description="Name the rule was created with.")
+    position: int | None = Field(
+        default=None,
+        description="Evaluation position when the appliance returned it; a create usually "
+        "does not, so null means 'not returned', not 'first'.",
+    )
+    enabled: bool | None = Field(default=None, description="Applied enabled state.")
+    action: FirewallAction | None = Field(
+        default=None, description="Action of the created firewall rule."
+    )
+    logTraffic: bool | None = Field(
+        default=None, description="Traffic-logging state of the created firewall rule."
+    )
+    kind: NatRuleKind | None = Field(
+        default=None, description="Derived NAT kind of the created NAT rule."
+    )
+
+
+class PublishWanServiceOutput(MutationResultMixin, _Output):
+    """Result of ``publish_wan_service``: the plan, and the created rules when applied.
+
+    A dry run returns ``applied: false`` with the plan and both rules ``null``. An applied
+    run returns ``applied: true``, the plan, a summary of each created rule, and any
+    ``warnings``/``nextSteps`` the call produced.
+    """
+
+    applied: bool = Field(description="True when both rules were created.")
+    plan: PublishWanServicePlan = Field(description="Everything the call resolved.")
+    firewallRule: PublishCreatedRule | None = Field(
+        default=None, description="The created accepting firewall rule, when applied."
+    )
+    natRule: PublishCreatedRule | None = Field(
+        default=None, description="The created DNAT rule, when applied."
+    )
+    warnings: list[str] = Field(
+        default_factory=list,
+        description="Non-fatal observations, for example an unproven port translation.",
+    )
+    nextSteps: list[str] = Field(
+        default_factory=list,
+        description="How to verify the publication from configuration and from the appliance.",
+    )
 
 
 # -- Wire models: parse the appliance payload, never returned --------------------------
@@ -1338,7 +1572,11 @@ def project_nat_rule(payload: Mapping[str, Any]) -> NatRuleOutput:
 
 
 def project_nat_rule_page(
-    payload: Mapping[str, Any], *, page: int, page_size: int
+    payload: Mapping[str, Any],
+    *,
+    page: int,
+    page_size: int,
+    positions_derivable: bool = True,
 ) -> ListPage[NatRuleOutput]:
     """Project one NAT-rule list page, deriving each rule's evaluation ``position``.
 
@@ -1346,12 +1584,20 @@ def project_nat_rule_page(
     1-based position is ``(page - 1) * page_size + index + 1``. It is derived from the request
     rather than read from ``pages`` because ``pageTotal`` is optional and the metadata is
     usually absent.
+
+    ``positions_derivable=False`` is the filtered case: the appliance returns a filtered
+    page, so the index is the rule's rank inside the filtered sequence, not its global
+    evaluation position. Publishing that rank as ``position`` would let a caller mistake it
+    for the rule base's order, so every item reports ``null`` instead (the same decision the
+    firewall-rule list takes).
     """
     wire = ListPage[NatRuleWire].model_validate(payload)
     offset = (page - 1) * page_size
     return ListPage[NatRuleOutput](
         items=[
-            _project_nat_rule_wire(item, position=offset + index + 1)
+            _project_nat_rule_wire(
+                item, position=offset + index + 1 if positions_derivable else None
+            )
             for index, item in enumerate(wire.items)
         ],
         pages=wire.pages,

@@ -36,7 +36,8 @@ from sophos_firewall_mcp.server import create_server
 #: (docs/live-evidence/api-write-capability-2026-11-16.md). A live run must never be able to
 #: register a mutation tool, so the suite forces SOPHOS_READ_ONLY_MODE=true instead of relying
 #: on the credential.
-#: 0.7.0 publishes 112 tools, of which 38 are mutations, so the read-only surface is 74.
+#: 0.12.0 publishes 113 tools, of which 39 are mutations, so the read-only surface is 74.
+#: The constant below is the count the read-only surface has kept since 0.7.0.
 EXPECTED_LIVE_TOOL_COUNT = 74
 
 _LIVE_READY = bool(

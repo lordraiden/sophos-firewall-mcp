@@ -615,7 +615,14 @@ def _check_nat_without_rule(
     findings: _Findings,
     unverifiable: _Unverifiable,
 ) -> None:
-    """Report NAT rules whose linked firewall rule is missing or does not exist."""
+    """Report a NAT rule that links to a firewall rule which does not exist.
+
+    An absent ``linkedFirewallRule`` is not a defect. On the target build an inbound DNAT
+    publication is a NAT rule with a translation and a separate admitting firewall rule
+    whose destination is the WAN interface object, and a plain source-NAT rule is a
+    standalone NAT rule; neither carries a link. Only a link that names a rule absent from
+    the scanned firewall rule base is evidence of a broken pairing.
+    """
     rule_names = {rule.name for family in families for rule in rules[family]}
     rules_truncated = any(
         label.startswith("firewall-rules") for label in budget.truncated_collections
@@ -625,24 +632,6 @@ def _check_nat_without_rule(
             severity: Severity = "medium" if nat_rule.enabled else "low"
             linked = nat_rule.linkedFirewallRule
             if linked is None:
-                findings.add(
-                    AuditFinding(
-                        check="nat-without-rule",
-                        severity=severity,
-                        summary=f"NAT rule '{nat_rule.name}' has no linked firewall rule",
-                        evidence=FindingEvidence(
-                            objectName=nat_rule.name,
-                            objectType="nat-rule",
-                            position=position,
-                            ipFamily=family,
-                            fields=["linkedFirewallRule"],
-                            detail=(
-                                "The NAT rule carries no linkedFirewallRule, so no firewall rule "
-                                "is associated with the translation."
-                            ),
-                        ),
-                    )
-                )
                 continue
             if linked.name in rule_names:
                 continue

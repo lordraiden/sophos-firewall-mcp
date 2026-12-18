@@ -17,8 +17,19 @@ It is not the Sophos Central Firewall Management API: the only backend is
 `https://<SOPHOS_HOST>:<SOPHOS_PORT>/api/firewall-config/v1` on the appliance itself, authenticated with a
 Bearer API key.
 
-> **0.11.0 is the current release.** It stops publishing each tool's `outputSchema` in `tools/list`
-> by default. The schemas were **270 KB of the 526 KB catalog**, and the server still validates every
+> **0.12.0 is the current release.** It publishes an inbound service on one WAN interface in one
+> call. `publish_wan_service` creates both rules the publication needs — the DNAT rule and the
+> accepting firewall rule whose destination is the WAN interface object (`#PortN`) and whose
+> destination zone is the internal one — after validating that the interface, the published service
+> and the host object all exist; `apply=false` (the default) returns the resolved plan without
+> writing, and a rejected DNAT create removes the firewall rule again. It also adds
+> `firewall_rule_list(view="order")`, the narrow projection that reads a whole rule base's evaluation
+> order in one page; stops `nat_rule_list` from publishing a false `position` on a filtered page;
+> rejects the `linkedFirewallRule`-without-translation shape that silently created an inert all-ANY
+> rule and validates the objects a NAT create references before writing; and stops
+> `audit_firewall_rules` from flagging the unlinked DNAT rules a publication legitimately creates.
+> The default catalog is 113 tools / 263,242 bytes (about 66k tokens). **0.11.0** stopped publishing
+> each tool's `outputSchema` in `tools/list` by default. The schemas were **270 KB of the 526 KB catalog**, and the server still validates every
 > result against its output model and returns `structuredContent`; only the model-facing schema is
 > hidden. The default catalog drops from **526,432 to 254,434 bytes** (about **64k tokens** instead
 > of 131k) with the same 112 tools, arguments and results. A schema-aware deployment can restore the
@@ -45,7 +56,8 @@ Bearer API key.
 > Sophos wire names); 0.5.0 unified every published *input* parameter on snake_case; 0.4.0 was the
 > breaking, REST-only migration: the XML transport, the XML credentials, the raw XML tool, the
 > semantic router and FastEmbed are gone, with no compatibility mode. See
-> [`CHANGELOG.md`](CHANGELOG.md), the [0.11.0 release notes](docs/release/RELEASE-0.11.0.md), the
+> [`CHANGELOG.md`](CHANGELOG.md), the [0.12.0 release notes](docs/release/RELEASE-0.12.0.md), the
+> [0.11.0 release notes](docs/release/RELEASE-0.11.0.md), the
 > [0.10.1 release notes](docs/release/RELEASE-0.10.1.md), the
 > [0.10.0 release notes](docs/release/RELEASE-0.10.0.md), the
 > [0.9.1 release notes](docs/release/RELEASE-0.9.1.md), the
@@ -84,9 +96,9 @@ Bearer API key.
 
 ## What it does
 
-- **112 typed tools across 11 domains** (the default catalog; `SOPHOS_TOOL_DOMAINS` publishes a
+- **113 typed tools across 11 domains** (the default catalog; `SOPHOS_TOOL_DOMAINS` publishes a
   subset), covering 145 audited operations of the checked-in OpenAPI
-  contract (`firewall_config_openapi.yaml`, 700 operations) plus 5 composite tools that add no new
+  contract (`firewall_config_openapi.yaml`, 700 operations) plus 6 composite tools that add no new
   endpoint. The IPv4 and IPv6 families share one tool each, selected by a required `ip_family`
   argument. Every tool maps to a documented `operationId`; the mapping is in
   [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md). One further domain, the **opt-in read-only
@@ -167,13 +179,13 @@ one key across automations.
 
 ## Tool surface
 
-112 tools, 11 domains: **74 read-only and 38 mutations**, of which **7 take no arguments** and 105
+113 tools, 11 domains: **74 read-only and 39 mutations**, of which **7 take no arguments** and 106
 take arguments. The Access column shows whether a domain exposes mutation tools; with
 `SOPHOS_READ_ONLY_MODE=true` the server registers **74 tools and 0 mutations**.
 
 This is the complete **default** catalog. A deployment that needs only some of it sets
 `SOPHOS_TOOL_DOMAINS` to publish just those domains — see [Domain selection](#domain-selection).
-One additional domain, **`management`**, is opt-in and read-only: it is not part of the 112 tools,
+One additional domain, **`management`**, is opt-in and read-only: it is not part of the 113 tools,
 never registers a mutation, and is published only when `SOPHOS_TOOL_DOMAINS` names it.
 
 The server publishes its identity in `serverInfo`: `name`, `title`, `version`, `websiteUrl` and a
@@ -185,7 +197,7 @@ computed per instance.
 | Domain | Tools | Access | Coverage |
 |---|---:|---|---|
 | Firewall rules (IPv4/IPv6) | 8 | read + write | List, get, create, update, delete and move, plus `firewall_rule_set_enabled` (PATCH `enabled`) and `firewall_rule_clone` (get + create). The required `ip_family` selects the IPv4 or IPv6 rule base. A created rule is never auto-enabled or repositioned. |
-| NAT rules (IPv4/IPv6) | 6 | read + write | List, get, create, update, delete and move; `ip_family` selects the rule base. A create requires `position` (`top`, `bottom`, `after` or `before`), because the appliance rejects a create without it. |
+| NAT rules (IPv4/IPv6) | 7 | read + write | List, get, create, update, delete and move; `ip_family` selects the rule base. A create requires `position` (`top`, `bottom`, `after` or `before`), because the appliance rejects a create without it. `publish_wan_service` publishes an inbound service as the DNAT rule plus the accepting firewall rule it needs, in one call. |
 | Addresses and address groups | 27 | read + write | IPv4/IPv6 addresses and groups (one tool each, `ip_family` selects the collection), FQDN addresses and groups (full CRUD), MAC addresses (full CRUD), country groups (read-only). |
 | Services and service groups | 10 | read + write | List, get, create, update, delete. |
 | Network users | 6 | read + write | General user list and network-user CRUD. Passwords are write-only and never returned or logged. |
@@ -195,7 +207,7 @@ computed per instance.
 | Network architecture | 28 | read + VLAN-only write | Interfaces, zones, gateways, static unicast routes, SD-WAN routes, DHCP servers/leases/relays, DNS settings/host entries/request routes, static neighbors. The only writes are `network_interface_create_vlan`, `network_interface_update_vlan` and `network_interface_delete_vlan`, which read the interface first and refuse any type other than `vlan`. |
 | Network status | 2 | read-only | DNS protection status and cellular WAN modem status. |
 | Audit (composite) | 3 | read-only | `audit_firewall_rules`, `explain_connectivity`, `find_object_usage`. Configuration analysis over the audited read operations; they add no new endpoint. |
-| Management (**opt-in**) | 14 | read-only | Local-service ACL exception rules, API and support access, the administrator inventory and access profiles/permissions, login protection and MFA, security and pattern updates, log destinations, and DoS protection summary and policies. Published only when `SOPHOS_TOOL_DOMAINS=management`; not part of the 112-tool default. |
+| Management (**opt-in**) | 14 | read-only | Local-service ACL exception rules, API and support access, the administrator inventory and access profiles/permissions, login protection and MFA, security and pattern updates, log destinations, and DoS protection summary and policies. Published only when `SOPHOS_TOOL_DOMAINS=management`; not part of the 113-tool default. |
 
 Excluded by design: all bulk deletes, administrator CRUD (the opt-in `management` domain *reads* the
 administrator inventory and access profiles but cannot create, update or delete an account or a
@@ -204,6 +216,57 @@ families outside the VLAN-only interface writes (zones, gateways, routes, SD-WAN
 router advertisements, multicast, mDNS, country groups).
 The full per-operation inventory, with the reason for every exclusion, is in
 [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md).
+
+### Publishing a service on a WAN interface
+
+An inbound publication is **two rules that have to agree**, and the appliance does not
+check that they do:
+
+1. a **DNAT rule** whose inbound interface is the WAN interface, whose original
+   destination is that interface's system object (`#PortN`, e.g. `#Port1`), and which
+   translates the destination to an existing IPv4 host object;
+2. an **accepting firewall rule** whose source zone is the WAN zone, whose **destination
+   zone is the internal zone** (LAN, DMZ, …) and whose **destination is that same
+   `#PortN` object** — not the translated address, and not the WAN zone.
+
+The firewall rule is evaluated **before** the translation, so a rule aimed at the
+translated address, or one whose destination zone is WAN, never matches: traffic is
+silently dropped and the DNAT rule alone looks correct in the NAT table. The system
+object of an interface is `#` followed by its `hardwareName` (`Port1`, `Port3.21`), not a
+fixed `#Port1`.
+
+`publish_wan_service` derives all of that from one request: the WAN interface (which must
+be in a zone of type `wan`), the published service object, the internal host object and,
+when the internal port differs, the internal service object. Every referenced object must
+already exist, so a typo fails before anything is written. The destination zone is
+resolved from the interface network that contains the host address, unless
+`destination_zone` is given.
+
+```json
+{
+  "name": "publish-proxy-https",
+  "wan_interface": "WAN",
+  "wan_service": "NETBIRD - HTTPS 8443 TCP",
+  "internal_host": "HOST - DMZ31.2 - PROXY",
+  "firewall_position": "top",
+  "nat_position": "top",
+  "apply": true
+}
+```
+
+`apply=false` (the default) validates everything and returns the resolved plan — the
+`#PortN` object, both zones, both service objects and the expected match — without writing.
+`apply=true` creates the firewall rule, then the DNAT rule; if the DNAT create is rejected
+the firewall rule is deleted again, so the pair is never left half-applied. A transport
+timeout on the DNAT create is reported as an unknown outcome and is **not** rolled back,
+because the rule may exist.
+
+**Confirming the publication is deliberately not a tool.** The Configuration REST API
+exposes no per-rule hit counter, traffic statistic, session table or firewall-log query, so
+no tool can verify that traffic matched. Use `publish_wan_service`'s plan and
+`explain_connectivity` to establish which rule *should* decide the flow, then read the
+rule's hits and the traffic log in the appliance's WebUI — see
+[`docs/API-COVERAGE.md`](docs/API-COVERAGE.md) §4.10 (`rule-hit-counters`).
 
 ### Tool annotations
 
@@ -231,7 +294,7 @@ part of the published contract, so a test pins every mutation's pair.
 
 ### Mutation risk policy
 
-Every one of the 38 mutations declares exactly one risk level when it is registered — by
+Every one of the 39 mutations declares exactly one risk level when it is registered — by
 name in the code, never inferred from an HTTP verb or a CRUD name. A test pins the complete
 map, so a new mutation cannot ship unclassified, and registration refuses a level and a
 confirmation gate that disagree. The level decides whether the SDK asks the client before
@@ -242,7 +305,7 @@ the handler body can send any REST request.
   service or MAC object is not referenced by any rule yet, and the appliance refuses a
   delete while a rule, NAT rule or group still references the object, so an unreferenced
   delete cannot alter traffic.
-- **`high` (24 tools)** requires the client to confirm. High risk covers changes that can
+- **`high` (25 tools)** requires the client to confirm. High risk covers changes that can
   directly alter active firewall/NAT policy, disrupt connectivity or management access,
   change access in a security-relevant way, or terminate a live session:
   - *Static (21):* `firewall_rule_update`, `firewall_rule_delete`, `firewall_rule_move`,
@@ -256,7 +319,7 @@ the handler body can send any REST request.
     evaluation order, or patching the rule base changes matching immediately; a new VLAN
     interface joins its zone and, with an address, can become reachable; a NAT rule is
     created enabled unless the caller disables it.
-  - *Argument-conditional (3):* `firewall_rule_create` and `firewall_rule_clone` ask only
+  - *Argument-conditional (4):* `firewall_rule_create` and `firewall_rule_clone` ask only
     when `enabled=true`; `network_user_create` asks only when `policies` or `vpn_access` is
     set. The predicate depends only on the validated request and is re-evaluated on every
     multi-round-trip round, so the same arguments always reach the same decision. The
@@ -291,7 +354,7 @@ Every tool that takes arguments publishes those arguments **flat**: the fields i
 lists are the fields the call sends, with no wrapper object. This matches the MCP specification's own
 call examples, so a model's prior is correct on the first attempt.
 
-105 of the 112 tools take arguments. The other 7 declare no request parameters and take an empty
+106 of the 113 tools take arguments. The other 7 declare no request parameters and take an empty
 `arguments` object: `dns_settings_get`, `ipsec_live_connection_list_ipv4`,
 `ipsec_remote_access_settings_get`, `live_user_list`, `network_status_cellular_wan`,
 `network_status_dns_protection` and `sslvpn_global_settings_get`.
@@ -429,24 +492,24 @@ fall back to the `content` text block otherwise; never parse both.
 
 ## Context cost
 
-`tools/list` returns all **112 default tools in a single response**: **254,434 bytes** on the wire
+`tools/list` returns all **113 default tools in a single response**: **263,242 bytes** on the wire
 (the raw JSON-RPC response line over STDIO, including the trailing newline) — roughly
-**64k tokens** at ~4 bytes per token. The four-way split is:
+**66k tokens** at ~4 bytes per token. The four-way split is:
 
 | Component | Bytes | Share |
 |---|---:|---:|
-| Input schemas | 194,610 | 76.5% |
+| Input schemas | 201,023 | 76.4% |
 | Output schemas | 0 | 0.0% |
-| Descriptions | 40,595 | 16.0% |
-| Envelope (names, titles, annotations, JSON-RPC wrapper) | 19,229 | 7.6% |
+| Descriptions | 42,789 | 16.3% |
+| Envelope (names, titles, annotations, JSON-RPC wrapper) | 19,430 | 7.4% |
 
 **`outputSchema` is opt-in as of 0.11.0.** The default omits the published output schema, which is
-**271,998 bytes smaller** than the 0.10.1 catalog (526,432 bytes) with the same 112 tools, the same
-arguments and the same results: the server still validates every return value against its output
+**273,986 bytes smaller** than the same commit with schemas published (537,228 bytes) and the same
+113 tools, arguments and results: the server still validates every return value against its output
 model and returns `structuredContent`. Set `SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true` to publish the
-trimmed schemas again; that mode measures **526,277 bytes** (input 194,610 / output 270,051 /
-descriptions 40,595 / envelope 21,021). The 0.10.1 full-schema catalog was 526,432; the 155-byte
-change is the shorter clone-name explanation in the input schema.
+trimmed schemas again; that mode measures **537,228 bytes** (input 201,023 / output 272,178 /
+descriptions 42,789 / envelope 21,238). Measured over the previous release, the default catalog grew
+from 254,434 to 263,242 bytes (+8,808, +3.5%): one tool, its description and its input schema.
 
 The 0.8.0 catalog trim (still applied when schemas are published) removed **133,883
 bytes (−21.3%)** from the pre-trim baseline measured with the same script (627,848
@@ -486,7 +549,7 @@ The catalog is static for the process lifetime, so:
 - **Prefer progressive discovery** when the client supports it: load a subset of tools on demand
   instead of every definition up front. The MCP client guidance puts the threshold at 1–5% of the
   context window.
-- **Use read-only mode** (`SOPHOS_READ_ONLY_MODE=true`) to publish 74 tools instead of 112 when the
+- **Use read-only mode** (`SOPHOS_READ_ONLY_MODE=true`) to publish 74 tools instead of 113 when the
   deployment only inspects.
 - **Use domain selection** (`SOPHOS_TOOL_DOMAINS`) to publish only the domains the deployment needs:
   `SOPHOS_TOOL_DOMAINS=firewall,nat` publishes 14 tools, and adding `SOPHOS_READ_ONLY_MODE=true`
@@ -522,7 +585,7 @@ The server reads exactly these fourteen environment variables. There are no XML-
 | `SOPHOS_INVOCATION_BURST` | no | `10` | Burst capacity of the invocation-rate limiter (1–1000). Excess calls fail fast with an actionable `isError` result. |
 | `SOPHOS_READ_ONLY_MODE` | no | `false` | When `true`, mutation tools are not registered at all. The application default is `false`; the shipped `.env.example` and `docker-compose.yml` default to `true`. |
 | `SOPHOS_CONFIRMATION_MODE` | no | `required` | How a high-risk mutation handles a client that cannot answer a form-mode confirmation: `required` fails closed, `auto` lets that client proceed unconfirmed while capable clients are still asked. `auto` is a deliberate compatibility opt-out; see [Mutation risk policy](#mutation-risk-policy). |
-| `SOPHOS_TOOL_DOMAINS` | no | unset (all six default domains) | Comma-separated allowlist of the domains to publish: the six default identifiers `firewall`, `nat`, `objects`, `users`, `network`, `audit`, plus the opt-in read-only `management`. Unset publishes the complete 112-tool default surface; `management` is published only when named. See [Domain selection](#domain-selection). |
+| `SOPHOS_TOOL_DOMAINS` | no | unset (all six default domains) | Comma-separated allowlist of the domains to publish: the six default identifiers `firewall`, `nat`, `objects`, `users`, `network`, `audit`, plus the opt-in read-only `management`. Unset publishes the complete 113-tool default surface; `management` is published only when named. See [Domain selection](#domain-selection). |
 | `SOPHOS_PUBLISH_OUTPUT_SCHEMAS` | no | `false` | When `true`, publish each tool's trimmed `outputSchema` in `tools/list` (526,277 bytes instead of 254,434). It is off by default because the schemas are the largest catalog component; the server still validates results and returns `structuredContent` either way. See [Context cost](#context-cost). |
 
 Exactly one of `SOPHOS_API_KEY` / `SOPHOS_API_KEY_FILE` must be set; setting both is a startup error. The
@@ -730,20 +793,20 @@ mutation tools *within* the selected domains.
 ## Domain selection
 
 `SOPHOS_TOOL_DOMAINS` narrows the published tool surface to the domains a deployment needs, so a
-client is not handed 112 tool definitions when it uses six. It is a comma-separated allowlist of six
+client is not handed 113 tool definitions when it uses six. It is a comma-separated allowlist of six
 stable default domain identifiers plus one opt-in domain:
 
 | Identifier | Tools | Read-only | Mutations | What it publishes |
 |---|---:|---:|---:|---|
 | `firewall` | 8 | 2 | 6 | Firewall rules, including `firewall_rule_set_enabled` and `firewall_rule_clone`. |
-| `nat` | 6 | 2 | 4 | NAT rules. |
+| `nat` | 7 | 2 | 5 | NAT rules, including the `publish_wan_service` publication. |
 | `objects` | 37 | 16 | 21 | Addresses, address groups, FQDN addresses and groups, MAC addresses, country groups, services and service groups. |
 | `users` | 8 | 4 | 4 | General users, network users and live sessions. |
 | `network` | 50 | 47 | 3 | Interfaces, zones, gateways, routes, SD-WAN, DHCP, DNS, neighbors, IPsec VPN, SSL VPN and network status. |
 | `audit` | 3 | 3 | 0 | The three composite tools. |
 | `management` (**opt-in**) | 14 | 14 | 0 | Local-service ACL exception rules, API and support access, the administrator inventory and access profiles/permissions, login protection and MFA, security and pattern updates, log destinations, and DoS protection. |
 
-Unset (the default) registers the six default domains in the order above: exactly the 112 tools, with
+Unset (the default) registers the six default domains in the order above: exactly the 113 tools, with
 the same names and the same order as before the setting existed. A selection is normalised to that
 order, so `SOPHOS_TOOL_DOMAINS=audit,firewall` and `SOPHOS_TOOL_DOMAINS=firewall,audit` publish the
 same catalog in the same order.
@@ -796,7 +859,7 @@ this process actually registered and name the domains it did not enable. A promp
 when every tool its workflow names is registered, so a filtered instance never tells a model to call a
 tool it does not have. The full catalog totals stay visible in the resources, explicitly labelled as
 the catalog, so two deployments can be compared. Those catalog totals describe the default surface
-(145 operations, 112 tools, six default domains); the opt-in `management` tools are additional to
+(145 operations, 113 tools, six default domains); the opt-in `management` tools are additional to
 them, and the resources always report the tools this process actually registered.
 
 This is a context-budget control, not an authorization boundary: it does not replace the Sophos
@@ -933,7 +996,7 @@ policy, including the threat model and residual risk, is in
 ## Known limitations and accepted regressions
 
 - **Tool arguments are flat as of 0.7.0.** Every tool that takes arguments publishes its fields at the
-  top level of `inputSchema`; the `request` wrapper is gone from all 112 tools. This was a breaking
+  top level of `inputSchema`; the `request` wrapper is gone from all 112 tools it had in 0.7.0. This was a breaking
   change from 0.6.0: a call that still wraps its arguments in `request` is rejected with `request is
   not an accepted argument`. A union request publishes a root `oneOf` (or `anyOf` for
   `mac_address_create`), and its discriminator selects the variant.

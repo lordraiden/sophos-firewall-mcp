@@ -41,11 +41,13 @@ Safety decisions encoded here:
   when ``include`` names ``"security_features"``, so the default response keeps the compact
   0.9.1 shape. ``None`` means "not returned", never "disabled". Create and update accept the
   members as inputs but do not take ``include``.
-* ``firewall_rule_list`` also takes an output ``view``: ``full`` (the default) or
-  ``summary``, the bounded triage projection that omits the description, timestamps,
-  security posture and exclusions and keeps ``requiresAuthentication`` as a single bit.
-  ``include`` is rejected with ``view="summary"`` before any request: the security posture
-  belongs to the full view.
+* ``firewall_rule_list`` also takes an output ``view``: ``full`` (the default), ``summary``
+  -- the bounded triage projection that omits the description, timestamps, security
+  posture and exclusions and keeps ``requiresAuthentication`` as a single bit -- or
+  ``order``, the narrow ordering projection (position, name, IP family, enabled and
+  action) that reads the evaluation order of a whole rule base in one page.
+  ``include`` is rejected with ``view="summary"`` or ``view="order"`` before any request:
+  the security posture belongs to the full view.
 * PATCH sends only the fields the caller set (``exclude_unset=True``) with the API's
   ``application/json`` content type; an explicit ``null`` on an optional member is a JSON
   Merge Patch removal. Nothing is retried: the shared client never retries writes.
@@ -93,10 +95,12 @@ from sophos_firewall_mcp.models.firewall import (
     CreateFirewallRuleIpv6Input,
     DeleteFirewallRuleInput,
     DeleteFirewallRuleOutput,
+    FirewallRuleOrderEntry,
     FirewallRuleOutput,
     FirewallRuleSummary,
     GetFirewallRuleInput,
     ListFirewallRulesInput,
+    ListFirewallRuleOrderOutput,
     ListFirewallRuleSummariesOutput,
     ListFirewallRulesOutput,
     MoveFirewallRuleInput,
@@ -120,7 +124,7 @@ from sophos_firewall_mcp.tools import (
     tool_error,
 )
 
-__all__ = ["register_firewall_tools"]
+__all__ = ["project_ipv4_rule", "register_firewall_tools"]
 
 
 def _firewall_rule_delete_target(request: DeleteFirewallRuleInput) -> str:
@@ -296,6 +300,16 @@ def _require_firewall_rule(rule: RuleT | None) -> RuleT:
     if rule is None:
         raise ToolError(_WAF_EXCLUDED)
     return rule
+
+
+def project_ipv4_rule(payload: Mapping[str, Any]) -> FirewallRuleOutput:
+    """Project one IPv4 firewall-rule payload into the bounded output model.
+
+    The NAT publication composite creates and returns a firewall rule, so it needs the
+    same projection (family derivation, epoch sentinels, WAF exclusion) the firewall tools
+    publish instead of re-implementing it against the wire payload.
+    """
+    return _require_firewall_rule(_parse_ipv4_rule(payload))
 
 
 def _rule_position(request: ListFirewallRulesInput, index: int) -> int | None:
@@ -615,8 +629,11 @@ def register_firewall_tools(server: MCPServer[AppContext], *, read_only: bool) -
             "rule; 'summary' returns a small triage projection per rule -- id, name, "
             "position, ipFamily, enabled, action, logTraffic, the source/destination zone, "
             "network and service references, schedule and requiresAuthentication -- which "
-            "is for scanning a rule base, so read a rule with firewall_rule_get before "
-            "mutating or cloning it. include is rejected with view='summary'. "
+            "is for scanning a rule base; 'order' returns only position, name, ipFamily, "
+            "enabled and action, the narrowest projection for reading the evaluation order "
+            "of the whole rule base in one page. Read a rule with firewall_rule_get before "
+            "mutating or cloning it. include is rejected with view='summary' and "
+            "view='order'. "
             "include is opt-in: pass ['security_features'] to add each rule's "
             "securityFeatures (IPS, web, application, TLS decryption, zero-day, email and "
             "QoS policies), userAuthentication and exclusions. Omit it for the compact "
@@ -634,6 +651,12 @@ def register_firewall_tools(server: MCPServer[AppContext], *, read_only: bool) -
         if request.view == "summary":
             return ListFirewallRuleSummariesOutput(
                 items=[FirewallRuleSummary.from_rule(item) for item in output.items],
+                pages=output.pages,
+                wafRulesSkipped=output.wafRulesSkipped,
+            )
+        if request.view == "order":
+            return ListFirewallRuleOrderOutput(
+                items=[FirewallRuleOrderEntry.from_rule(item) for item in output.items],
                 pages=output.pages,
                 wafRulesSkipped=output.wafRulesSkipped,
             )

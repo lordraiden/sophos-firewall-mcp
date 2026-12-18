@@ -51,7 +51,7 @@ REQUESTED_PROTOCOL_VERSION = "2026-07-28"
 SUPPORTED_HANDSHAKE_VERSIONS = frozenset({"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"})
 
 #: The default tool surface of a writable server (read-only mode publishes 74).
-DEFAULT_EXPECTED_TOOLS = 112
+DEFAULT_EXPECTED_TOOLS = 113
 
 #: Default seconds to wait for one protocol response.
 DEFAULT_TIMEOUT = 30.0

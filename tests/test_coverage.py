@@ -238,7 +238,7 @@ def test_curated_decisions_present(generator: Any, curated: Any) -> None:
 
 def test_scope_change_is_recorded(generator: Any, curated: Any) -> None:
     release_summary = curated["release"]["summary"]
-    for token in ("145", "112", "11"):
+    for token in ("145", "113", "11"):
         assert token in release_summary
     assert "composite" in release_summary
 
@@ -310,10 +310,16 @@ def test_scope_change_is_recorded(generator: Any, curated: Any) -> None:
     assert set(composite) == {
         "firewall_rule_set_enabled",
         "firewall_rule_clone",
+        "publish_wan_service",
         "audit_firewall_rules",
         "explain_connectivity",
         "find_object_usage",
     }
+    assert composite["publish_wan_service"]["operation_ids"] == [
+        "createFirewallRuleIpv4",
+        "createNatRuleIpv4",
+    ]
+    assert composite["publish_wan_service"]["domain"] == "nat_rules"
     assert composite["firewall_rule_set_enabled"]["operation_ids"] == [
         "updateFirewallRuleIpv4",
         "updateFirewallRuleIpv6",
@@ -328,6 +334,7 @@ def test_scope_change_is_recorded(generator: Any, curated: Any) -> None:
     assert {name: tool["kind"] for name, tool in composite.items()} == {
         "firewall_rule_set_enabled": "mutation",
         "firewall_rule_clone": "mutation",
+        "publish_wan_service": "mutation",
         "audit_firewall_rules": "read",
         "explain_connectivity": "read",
         "find_object_usage": "read",
@@ -337,7 +344,7 @@ def test_scope_change_is_recorded(generator: Any, curated: Any) -> None:
         assert set(tool["operation_ids"]) <= set(curated["tool_map"])
 
     regressions = {item["id"] for item in curated["regressions"]}
-    assert {"system-information", "service-status", "log-query"} <= regressions
+    assert {"system-information", "service-status", "log-query", "rule-hit-counters"} <= regressions
 
 
 # ---------------------------------------------------------------------------
@@ -460,11 +467,12 @@ def test_document_documents_the_mapping_rule(generator: Any, generated: str) -> 
 
 
 def test_document_records_the_scope_change(generated: str) -> None:
-    assert "145 operations and 112 MCP tools across 11 domains" in generated
-    assert "| **Total** | **145** | **112** |" in generated
+    assert "145 operations and 113 MCP tools across 11 domains" in generated
+    assert "| **Total** | **145** | **113** |" in generated
     for tool in (
         "firewall_rule_set_enabled",
         "firewall_rule_clone",
+        "publish_wan_service",
         "audit_firewall_rules",
         "explain_connectivity",
         "find_object_usage",

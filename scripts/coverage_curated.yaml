@@ -16,17 +16,19 @@ version: 1
 release:
   phase: "Phase 2 (#27-#31, #35)"
   summary: >-
-    145 operations and 112 MCP tools across 11 domains: firewall rules, NAT
+    145 operations and 113 MCP tools across 11 domains: firewall rules, NAT
     rules, addresses and address groups, services and service groups,
     authentication users, live users, read-only IPsec/SSL VPN, network
     architecture (read-only plus VLAN-only interface writes), two read-only
-    status endpoints, and three read-only audit/composite tools. The 112 tools
-    are 107 one-to-one tools plus 5 composite tools; the IPv4/IPv6 pairs share
+    status endpoints, and three read-only audit/composite tools. The 113 tools
+    are 107 one-to-one tools plus 6 composite tools -- including the WAN
+    service publication that creates a DNAT rule and its admitting firewall
+    rule together; the IPv4/IPv6 pairs share
     one tool each and the required `ip_family` argument selects the family.
     One further domain, `management`, is opt-in and read-only: 14 tools over
     20 management-plane reads, published only when
     `SOPHOS_TOOL_DOMAINS=management`, so the default totals stay at 145
-    operations / 112 tools / 11 domains.
+    operations / 113 tools / 11 domains.
   rule: >-
     An operation is part of the default surface only when it appears in
     `tool_map`. A second tier covers the opt-in `management` domain in
@@ -405,7 +407,7 @@ tool_notes:
 
 # ---------------------------------------------------------------------------
 # Opt-in, read-only domain. Its operations are covered by real tools but are
-# not published by default, so they stay out of the 145-operation / 112-tool
+# not published by default, so they stay out of the 145-operation / 113-tool
 # totals and are rendered in their own generated section. Add an operation
 # here only after its tool exists in the opt-in domain module; the generator
 # supports exactly one opt-in domain until a second one needs a per-domain
@@ -480,6 +482,24 @@ composite_tools:
       create a copy with `createFirewallRuleIpv4`/`Ipv6`; the required
       `ip_family` selects the family.
 
+  - name: publish_wan_service
+    domain: nat_rules
+    kind: mutation
+    operation_ids:
+      - createFirewallRuleIpv4
+      - createNatRuleIpv4
+    description: >-
+      Publish one inbound service on a WAN interface as the pair of rules that
+      have to agree: an accepting firewall rule from the WAN zone to the
+      internal zone whose destination is the WAN interface object (#PortN),
+      and a DNAT rule that matches the same public destination and translates
+      it to an existing IPv4 host object, sending `translatedService` when the
+      internal port differs. It reuses `createFirewallRuleIpv4` and
+      `createNatRuleIpv4` and adds no endpoint; referenced objects must already
+      exist, every reference is validated before any write, `apply=false`
+      returns the resolved plan, and a rejected DNAT create removes the
+      firewall rule created by the same call. IPv4 only.
+
   - name: audit_firewall_rules
     domain: audit
     kind: read
@@ -501,6 +521,9 @@ composite_tools:
       Read-only rule-base audit (any-any, disabled, shadowed/duplicate,
       no-logging, unused-object, nat-without-rule, unrestricted-service) with
       bounded findings and evidence; adds no new endpoint (#35).
+      nat-without-rule reports a NAT rule linked to a firewall rule that does
+      not exist; an unlinked NAT rule is not a finding, because an inbound
+      DNAT publication and a plain source-NAT rule are standalone.
 
   - name: explain_connectivity
     domain: audit
@@ -778,6 +801,22 @@ live_observations:
   - id: firewall_rule_by_name
     statement: "`GET /firewall/rules/ipv4/{name}` works with the real name (spaces and dots, URL-encoded) and returns the full object."
     decision: "Name-or-id path parameters are usable with names; still accept UUIDs."
+  - id: dnat_publication_pair
+    statement: >-
+      An inbound DNAT publication is two rules: a NAT rule with
+      `inboundInterfaces` set to the WAN interface, `originalDestinationNetworks`
+      set to that interface's system object `#PortN`, `translatedDestination`
+      set to the host object, `translatedService` null unless the internal port
+      differs and `linkedFirewallRule` null; plus a separate accepting firewall
+      rule with `sourceZones` = the WAN zone, `destinationZones` = the internal
+      zone, `destinationNetworks` = the same `#PortN` and `services` = the
+      published service. The system object of an interface is `#` followed by
+      its `hardwareName`.
+    decision: >-
+      `publish_wan_service` encodes exactly that pair, derives `#PortN` from
+      `hardwareName` and never writes a firewall rule aimed at the translated
+      address or at the WAN zone. The audit no longer reads a null
+      `linkedFirewallRule` as a defect.
   - id: read_only_key
     statement: >-
       The lab key was described as belonging to a dedicated `admin_mcp`
@@ -854,3 +893,15 @@ regressions:
     decision: >-
       Accepted regression: log analysis is out of v1 scope. Do not propose a
       log tool.
+
+  - id: rule-hit-counters
+    statement: >-
+      The contract exposes no per-rule hit counter, traffic statistic or
+      session table: no operation reports whether a firewall or NAT rule
+      matched, and none reads the firewall log.
+    decision: >-
+      Accepted regression: a published service cannot be confirmed from
+      configuration alone. `publish_wan_service` returns the resolved plan,
+      `audit_firewall_rules` and `explain_connectivity` explain which rule
+      should decide the flow, and the tool description points at the WebUI
+      for the rule's hits. No hits tool is invented.

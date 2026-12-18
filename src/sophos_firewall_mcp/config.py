@@ -106,7 +106,7 @@ MAX_INVOCATION_BURST = 1000
 #: which is why a selection is normalised to it instead of keeping the operator's order.
 #:
 #: An unset ``SOPHOS_TOOL_DOMAINS`` publishes exactly these six domains, so an existing
-#: installation keeps the same 112-tool surface it had before the opt-in domain existed.
+#: installation keeps the same 113-tool surface it had before the opt-in domain existed.
 TOOL_DOMAINS: tuple[str, ...] = ("firewall", "nat", "objects", "users", "network", "audit")
 
 #: Alias of :data:`TOOL_DOMAINS`, naming what an unset setting publishes.

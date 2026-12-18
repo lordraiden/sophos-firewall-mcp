@@ -71,6 +71,7 @@ EXPECTED_RISK: dict[str, Risk] = {
     "nat_rule_update": Risk.HIGH,
     "nat_rule_delete": Risk.HIGH,
     "nat_rule_move": Risk.HIGH,
+    "publish_wan_service": Risk.HIGH,
     # Interfaces can carry management or transit traffic: a created VLAN joins its zone
     # immediately and can become reachable once it has an address.
     "network_interface_create_vlan": Risk.HIGH,
@@ -143,8 +144,8 @@ def test_the_complete_map_is_pinned() -> None:
     declared = registered_tool_risks(make_server())
 
     assert declared == EXPECTED_RISK
-    assert len(declared) == 38
-    assert len(HIGH_RISK_TOOLS) == 24
+    assert len(declared) == 39
+    assert len(HIGH_RISK_TOOLS) == 25
     assert len(set(EXPECTED_RISK) - HIGH_RISK_TOOLS) == 14
 
 

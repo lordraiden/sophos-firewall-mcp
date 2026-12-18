@@ -1625,7 +1625,7 @@ def render_document(
         "The six default domains above are the surface an unset `SOPHOS_TOOL_DOMAINS` "
         "publishes. One further domain is **opt-in and read-only**: `management` is registered "
         "only when `SOPHOS_TOOL_DOMAINS` names it, so it is not part of the 145-operation / "
-        "112-tool totals above and its operations appear below instead of in the v1 tool "
+        "113-tool totals above and its operations appear below instead of in the v1 tool "
         "lists. Enabling it adds the tools to the selected default domains; read-only mode "
         "changes nothing because the domain has no mutations."
     )

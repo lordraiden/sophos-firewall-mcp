@@ -5,6 +5,65 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-18
+
+**Minor release: publish an inbound service on a WAN interface in one call.** The new
+`publish_wan_service` composite creates the two rules a publication needs and that have to agree —
+the DNAT rule and the accepting firewall rule whose destination is the WAN interface object
+(`#PortN`) and whose destination zone is the internal one — because creating them separately, or
+creating the objects on the fly, is how a published service ends up silently matching nothing. A
+dry run (`apply=false`, the default) validates every referenced object and returns the resolved
+plan without writing; a rejected DNAT create removes the firewall rule again. The release also adds
+`firewall_rule_list(view="order")`, stops `nat_rule_list` from publishing a false evaluation
+position on a filtered page, rejects the NAT shape that produced an inert all-ANY rule, and stops
+the audit from flagging the unlinked DNAT rules a publication legitimately creates. The default
+catalog grows from 254,434 to **263,242 bytes** for **113 tools** (+8,808, +3.5%).
+
+### Added
+
+- **`publish_wan_service` (`tools/nat_rules.py`, `models/nat.py`)**: a composite in the `nat`
+  domain that reuses `createFirewallRuleIpv4` and `createNatRuleIpv4`. It resolves the WAN
+  interface (which must be in a zone of type `wan`), derives its system object from `hardwareName`
+  (`#Port1`, `#Port3.21`), validates that the published service, the internal service and the
+  internal IPv4 host object exist, derives the destination zone from the interface network that
+  contains the host address (or takes `destination_zone`), and refuses a destination zone equal to
+  the WAN zone. `apply=false` returns the plan (resolved objects, ports, both bodies, the expected
+  match) without writing. `apply=true` creates the firewall rule, then the DNAT rule; a definitive
+  rejection of the DNAT create deletes the firewall rule again, while a transport timeout is
+  reported as an unknown outcome and is deliberately **not** rolled back. High risk, confirmation
+  only when `apply=true` and `enabled=true`; IPv4 only.
+- **`firewall_rule_list(view="order")` (`tools/firewall_rules.py`, `models/firewall.py`)**: the
+  narrow projection (`position`, `name`, `ipFamily`, `enabled`, `action`) that reads a whole rule
+  base's evaluation order in one page; it is the view the `position: null` decision pointed at,
+  without the match references `view="summary"` keeps. `include` is rejected with it, like
+  `summary`.
+
+### Fixed
+
+- **`nat_rule_list` published a false evaluation position on a filtered page (`models/nat.py`)**:
+  with `nameContains`/`nameNotEquals` the derived position was the rank inside the filtered
+  sequence, not the rule base's order. A filtered page now reports `position: null`, the same
+  decision `firewall_rule_list` took in #97, and the description says why.
+- **A `linkedFirewallRule` without a translation created an inert all-ANY NAT rule
+  (`models/nat.py`)**: the link only references a rule and translates nothing, so the shape (rule
+  matching everything, translating nothing, `kind: unknown`) is now rejected before any request,
+  with a message that names the publication tool. The rule's existence and the `translatedService`
+  object's existence are also checked before a create or update writes anything, so a typo no
+  longer leaves a half-created rule behind.
+- **`audit_firewall_rules` flagged every real inbound publication (`tools/audit/firewall_rules.py`)**:
+  `nat-without-rule` reported a null `linkedFirewallRule` as a defect, but an inbound DNAT
+  publication and a plain source-NAT rule are standalone rules. The check now reports only a link
+  that names a rule absent from the scanned rule base.
+
+### Documentation
+
+- `README.md` documents the publication recipe (the pair, `#PortN`, the internal destination zone)
+  and the reason no hits/verification tool exists; `docs/API-COVERAGE.md` gains the composite, the
+  `dnat_publication_pair` observation and the `rule-hit-counters` regression; `docs/CATALOG-SIZE.md`
+  records the 263,242-byte measurement and why the created rules are returned as summaries rather
+  than two full schemas; `docs/live-evidence/publish-recon-2026-12-18.md` records the read-only
+  evidence and what it does not prove.
+
 ## [0.11.0] - 2026-12-17
 
 **Minor release: the catalog no longer publishes each tool's `outputSchema` by default.** The

@@ -5,7 +5,7 @@ model-controlled actions, resources are application-controlled passive context, 
 prompts are user-controlled templates. This server's tools are narrow and typed, so the
 context a model needs *before* it calls them -- the REST API surface, the coverage matrix,
 the read-only policy and the calling conventions -- is published here once instead of
-being repeated in 112 tool descriptions.
+being repeated in 113 tool descriptions.
 
 Every resource is a constant for the process lifetime, but not a constant of the codebase:
 each document is built from the :class:`SurfaceSummary` the server factory reads back from
@@ -87,7 +87,7 @@ TOOL_MAP_COUNT = 145
 ONE_TO_ONE_TOOL_COUNT = 107
 
 #: Tools that compose audited operations and add no endpoint.
-COMPOSITE_TOOL_COUNT = 5
+COMPOSITE_TOOL_COUNT = 6
 
 #: Tools published with every domain registered.
 TOTAL_TOOL_COUNT = ONE_TO_ONE_TOOL_COUNT + COMPOSITE_TOOL_COUNT
@@ -112,10 +112,11 @@ ALL_TOOL_COUNT = TOTAL_TOOL_COUNT + OPT_IN_TOOL_COUNT
 #: Read-only tools when every domain, including the opt-in one, is enabled.
 ALL_READ_ONLY_TOOL_COUNT = READ_ONLY_TOOL_COUNT + OPT_IN_READ_ONLY_TOOL_COUNT
 
-#: The five composite tools, named so the surface resource can list them.
+#: The six composite tools, named so the surface resource can list them.
 COMPOSITE_TOOLS: tuple[str, ...] = (
     "firewall_rule_set_enabled",
     "firewall_rule_clone",
+    "publish_wan_service",
     "audit_firewall_rules",
     "explain_connectivity",
     "find_object_usage",
@@ -211,9 +212,9 @@ class SurfaceSummary(NamedTuple):
         """The domain identifiers the catalog this process supports declares.
 
         A process that enables the opt-in domain supports seven domains (and 126 catalog
-        tools); every other process supports the six default domains (and 112 catalog
+        tools); every other process supports the six default domains (and 113 catalog
         tools). The ratio in :meth:`enabled_summary` uses this denominator so a
-        management-only process never reads "1 of the 6" or "14 of the 112".
+        management-only process never reads "1 of the 6" or "14 of the 113".
         """
         return ALL_TOOL_DOMAINS if self.management_enabled else TOOL_DOMAINS
 
@@ -301,7 +302,14 @@ class CoverageDomain(NamedTuple):
 #: :data:`TOTAL_TOOL_COUNT`; both are asserted in ``tests/test_server.py``.
 COVERAGE_DOMAINS: tuple[CoverageDomain, ...] = (
     CoverageDomain("Firewall rules", 14, 8, "read + write", ("firewall_rule_",), "firewall"),
-    CoverageDomain("NAT rules", 14, 6, "read + write", ("nat_rule_",), "nat"),
+    CoverageDomain(
+        "NAT rules",
+        14,
+        7,
+        "read + write",
+        ("nat_rule_", "publish_wan_service"),
+        "nat",
+    ),
     CoverageDomain(
         "Addresses and address groups",
         48,
