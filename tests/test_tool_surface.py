@@ -1,11 +1,11 @@
-"""Global surface invariants for the complete 112-tool server (phase-2 review finding 8).
+"""Global surface invariants for the complete 113-tool server (phase-2 review finding 8).
 
 Every other domain test asserts its own subset, so a duplicated, stray or missing tool could
 pass CI unnoticed. These tests build the real server with every domain registered and assert
 the invariants that only the whole surface can prove:
 
 * the registered set is exactly the curated ``tool_map`` (145 operationIds mapped to 107
-  one-to-one tools) plus the five declared composites -- 112 tools with 112 unique names;
+  one-to-one tools) plus the six declared composites -- 113 tools with 113 unique names;
 * the full surface declares exactly 38 mutations, and ``SOPHOS_READ_ONLY_MODE`` removes
   exactly those, leaving 74 read-only tools and zero mutations;
 * every tool publishes an object-rooted output schema, a non-empty input schema and the
@@ -991,7 +991,7 @@ async def test_the_published_surface_carries_no_internal_markers() -> None:
     runs ``tools/list``.
 
     The sweep is deliberately global and strict: it walks the description, the title, the
-    annotations, the input schema and the output schema of all 112 tools plus the server
+    annotations, the input schema and the output schema of all 113 tools plus the server
     instructions, with no allowlist, so a single reintroduced marker fails here instead of
     reaching a caller. The counts are pinned so the scan cannot silently shrink to a subset
     of the surface.
@@ -1025,7 +1025,7 @@ async def test_the_published_surface_carries_no_internal_markers() -> None:
         blobs[f"{tool.name} inputSchema"] = json.dumps(tool.input_schema, sort_keys=True)
         blobs[f"{tool.name} outputSchema"] = json.dumps(tool.output_schema, sort_keys=True)
 
-    # 112 tools x 5 published strings, plus the server instructions.
+    # 113 tools x 5 published strings, plus the server instructions.
     assert len(blobs) == EXPECTED_TOOL_COUNT * 5 + 1
 
     offenders: list[str] = []
@@ -1215,7 +1215,7 @@ def expected_names(domains: tuple[str, ...]) -> list[str]:
 
 
 def test_the_domain_partition_covers_the_complete_surface() -> None:
-    """The six domains partition the 112 tools: no gap, no overlap, no stray name."""
+    """The six domains partition the 113 tools: no gap, no overlap, no stray name."""
     assert tuple(DOMAIN_TOOL_NAMES) == TOOL_DOMAINS
     assert tuple(DOMAIN_READ_ONLY_COUNTS) == TOOL_DOMAINS
     every = [name for domain in TOOL_DOMAINS for name in DOMAIN_TOOL_NAMES[domain]]
@@ -1225,7 +1225,7 @@ def test_the_domain_partition_covers_the_complete_surface() -> None:
 
 
 async def test_the_unset_setting_publishes_the_complete_surface_in_the_same_order() -> None:
-    """Backward compatibility: no setting means exactly the 112 tools, in the same order."""
+    """Backward compatibility: no setting means exactly the 113 tools, in the same order."""
     server = create_server(make_settings())
     names = [tool.name for tool in await server.list_tools()]
 
@@ -1313,7 +1313,7 @@ async def test_audit_registers_without_any_other_domain() -> None:
 #
 # ``management`` is the one domain outside the default surface: it is read-only and
 # published only when ``SOPHOS_TOOL_DOMAINS`` names it. The partition above therefore stays
-# at six domains and 112 tools, and this section pins the extra surface separately.
+# at six domains and 113 tools, and this section pins the extra surface separately.
 
 #: The exact tools the opt-in management domain registers, in registration order.
 MANAGEMENT_TOOL_NAMES: tuple[str, ...] = (

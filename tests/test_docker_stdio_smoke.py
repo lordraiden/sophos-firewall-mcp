@@ -112,7 +112,7 @@ class FakeProcess:
         *,
         mode: str = "happy",
         stderr: str = "",
-        tool_count: int = 112,
+        tool_count: int = 113,
         unkillable: bool = False,
     ) -> None:
         self.stdout = FakeStdout()
@@ -240,7 +240,7 @@ def test_happy_path_waits_for_each_response_before_sending_the_next_message() ->
     result = make_driver(process).run()
 
     assert result.protocol_version == "2025-11-25"
-    assert len(result.tools) == 112
+    assert len(result.tools) == 113
     assert process.stdin.closed is True
     assert "ordering-violation" not in process.timeline
     # The initialize response must arrive before tools/list is sent, and the tools/list
@@ -255,7 +255,7 @@ def test_a_notification_before_the_response_is_ignored() -> None:
     result = make_driver(process).run()
 
     assert result.protocol_version == "2025-11-25"
-    assert len(result.tools) == 112
+    assert len(result.tools) == 113
 
 
 # -- Failure modes -----------------------------------------------------------
@@ -347,7 +347,7 @@ def test_the_wrong_tool_count_fails() -> None:
     with pytest.raises(driver.SmokeFailure) as excinfo:
         make_driver(process).run()
 
-    assert "expected 112 tools, got 1" in str(excinfo.value)
+    assert "expected 113 tools, got 1" in str(excinfo.value)
 
 
 # -- Command construction ----------------------------------------------------

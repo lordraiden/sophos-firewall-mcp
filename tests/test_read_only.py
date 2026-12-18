@@ -28,7 +28,7 @@ KEY = "sfos_test_key_0123456789abcdef"
 BASE = f"https://{HOST}/api/firewall-config/v1"
 PATH = "/firewall/rules/ipv4"
 
-#: The read-only surface: 112 tools minus the 38 mutations (see tests/test_tool_surface.py).
+#: The read-only surface: 113 tools minus the 39 mutations (see tests/test_tool_surface.py).
 EXPECTED_READ_ONLY_TOOL_COUNT = 74
 
 
