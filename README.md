@@ -17,7 +17,15 @@ It is not the Sophos Central Firewall Management API: the only backend is
 `https://<SOPHOS_HOST>:<SOPHOS_PORT>/api/firewall-config/v1` on the appliance itself, authenticated with a
 Bearer API key.
 
-> **0.12.0 is the current release.** It publishes an inbound service on one WAN interface in one
+> **0.12.1 is the current release.** It hardens the 0.12.0 publication with what a live run showed.
+> The appliance **does** store `translatedService`, and an explicit `null` removes it again, so the
+> port-translation path is no longer contract-only; `publish_wan_service` now **reads the created
+> pair back** and reports every member the appliance coerced, dropped or defaulted as a warning
+> instead of a silent success. Two live suites join the repository: a read-surface conformance
+> sweep that validates every live answer against its published output schema (98 calls, no drift)
+> and a guarded disposable write probe (`SOPHOS_LIVE_WRITE=1`) that creates, verifies and deletes
+> its own objects, plus `scripts/live_concurrency_probe.py`. The default catalog is unchanged at
+> 113 tools / 263,379 bytes. **0.12.0** published an inbound service on one WAN interface in one
 > call. `publish_wan_service` creates both rules the publication needs — the DNAT rule and the
 > accepting firewall rule whose destination is the WAN interface object (`#PortN`) and whose
 > destination zone is the internal one — after validating that the interface, the published service
@@ -28,7 +36,7 @@ Bearer API key.
 > rejects the `linkedFirewallRule`-without-translation shape that silently created an inert all-ANY
 > rule and validates the objects a NAT create references before writing; and stops
 > `audit_firewall_rules` from flagging the unlinked DNAT rules a publication legitimately creates.
-> The default catalog is 113 tools / 263,242 bytes (about 66k tokens). **0.11.0** stopped publishing
+> The default catalog is 113 tools / 263,379 bytes (about 66k tokens). **0.11.0** stopped publishing
 > each tool's `outputSchema` in `tools/list` by default. The schemas were **270 KB of the 526 KB catalog**, and the server still validates every
 > result against its output model and returns `structuredContent`; only the model-facing schema is
 > hidden. The default catalog drops from **526,432 to 254,434 bytes** (about **64k tokens** instead
@@ -56,7 +64,8 @@ Bearer API key.
 > Sophos wire names); 0.5.0 unified every published *input* parameter on snake_case; 0.4.0 was the
 > breaking, REST-only migration: the XML transport, the XML credentials, the raw XML tool, the
 > semantic router and FastEmbed are gone, with no compatibility mode. See
-> [`CHANGELOG.md`](CHANGELOG.md), the [0.12.0 release notes](docs/release/RELEASE-0.12.0.md), the
+> [`CHANGELOG.md`](CHANGELOG.md), the [0.12.1 release notes](docs/release/RELEASE-0.12.1.md), the
+> [0.12.0 release notes](docs/release/RELEASE-0.12.0.md), the
 > [0.11.0 release notes](docs/release/RELEASE-0.11.0.md), the
 > [0.10.1 release notes](docs/release/RELEASE-0.10.1.md), the
 > [0.10.0 release notes](docs/release/RELEASE-0.10.0.md), the
@@ -259,14 +268,18 @@ resolved from the interface network that contains the host address, unless
 `apply=true` creates the firewall rule, then the DNAT rule; if the DNAT create is rejected
 the firewall rule is deleted again, so the pair is never left half-applied. A transport
 timeout on the DNAT create is reported as an unknown outcome and is **not** rolled back,
-because the rule may exist.
+because the rule may exist. A live publication then **reads the pair back**: `warnings` names
+every member the appliance applied differently from the plan (a dropped `translatedService`,
+another destination zone, a coerced `enabled`), because an accepted create is not a promise.
 
 **Confirming the publication is deliberately not a tool.** The Configuration REST API
 exposes no per-rule hit counter, traffic statistic, session table or firewall-log query, so
 no tool can verify that traffic matched. Use `publish_wan_service`'s plan and
 `explain_connectivity` to establish which rule *should* decide the flow, then read the
 rule's hits and the traffic log in the appliance's WebUI — see
-[`docs/API-COVERAGE.md`](docs/API-COVERAGE.md) §4.10 (`rule-hit-counters`).
+[`docs/API-COVERAGE.md`](docs/API-COVERAGE.md) §4.10 (`rule-hit-counters`). The lab run of
+18 December 2026 proved that `translatedService` is stored and removable; it is recorded in
+[`docs/live-evidence/live-hardening-2026-12-18.md`](docs/live-evidence/live-hardening-2026-12-18.md).
 
 ### Tool annotations
 
@@ -492,7 +505,7 @@ fall back to the `content` text block otherwise; never parse both.
 
 ## Context cost
 
-`tools/list` returns all **113 default tools in a single response**: **263,242 bytes** on the wire
+`tools/list` returns all **113 default tools in a single response**: **263,379 bytes** on the wire
 (the raw JSON-RPC response line over STDIO, including the trailing newline) — roughly
 **66k tokens** at ~4 bytes per token. The four-way split is:
 
@@ -500,16 +513,16 @@ fall back to the `content` text block otherwise; never parse both.
 |---|---:|---:|
 | Input schemas | 201,023 | 76.4% |
 | Output schemas | 0 | 0.0% |
-| Descriptions | 42,789 | 16.3% |
+| Descriptions | 42,926 | 16.3% |
 | Envelope (names, titles, annotations, JSON-RPC wrapper) | 19,430 | 7.4% |
 
 **`outputSchema` is opt-in as of 0.11.0.** The default omits the published output schema, which is
 **273,986 bytes smaller** than the same commit with schemas published (537,228 bytes) and the same
 113 tools, arguments and results: the server still validates every return value against its output
 model and returns `structuredContent`. Set `SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true` to publish the
-trimmed schemas again; that mode measures **537,228 bytes** (input 201,023 / output 272,178 /
-descriptions 42,789 / envelope 21,238). Measured over the previous release, the default catalog grew
-from 254,434 to 263,242 bytes (+8,808, +3.5%): one tool, its description and its input schema.
+trimmed schemas again; that mode measures **537,365 bytes** (input 201,023 / output 272,178 /
+descriptions 42,926 / envelope 21,238). Measured over 0.11.0, the default catalog grew from 254,434
+to 263,379 bytes (+8,945, +3.5%): one tool, its description and its input schema.
 
 The 0.8.0 catalog trim (still applied when schemas are published) removed **133,883
 bytes (−21.3%)** from the pre-trim baseline measured with the same script (627,848

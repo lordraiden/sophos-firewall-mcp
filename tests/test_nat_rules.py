@@ -1576,6 +1576,74 @@ def install_absent_rules(router: Any) -> None:
     )
 
 
+def published_firewall_payload(
+    name: str = "publish-proxy-https", *, destination_zone: str = "DMZ"
+) -> dict[str, Any]:
+    """The accepting firewall rule the appliance stores for the probe publication."""
+    return {
+        "id": UUID,
+        "ipFamily": "ipv4",
+        "name": name,
+        "ruleType": "firewall",
+        "enabled": True,
+        "action": "accept",
+        "sourceZones": {"zones": [{"name": "WAN"}]},
+        "destinationZones": {"zones": [{"name": destination_zone}]},
+        "sourceNetworks": {"any": True},
+        "destinationNetworks": {"ipv4Addresses": [{"name": "#Port1"}]},
+        "servicesOrGroups": {"services": [{"name": "NETBIRD - HTTPS 8443 TCP"}]},
+        "logTraffic": True,
+    }
+
+
+def published_nat_payload(
+    name: str = "publish-proxy-https", *, translated_service: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """The DNAT rule the appliance stores for the probe publication."""
+    return {
+        "id": UUID,
+        "name": name,
+        "enabled": True,
+        "linkedFirewallRule": None,
+        "originalServicesOrGroups": {"services": [{"name": "NETBIRD - HTTPS 8443 TCP"}]},
+        "originalSourceNetworks": {"any": True},
+        "originalDestinationNetworks": {"ipv4Addresses": [{"name": "#Port1"}]},
+        "inboundInterfaces": {"interfaces": [{"name": "WAN"}]},
+        "outboundInterfaces": {"any": True},
+        "translatedDestination": {"ipv4Address": {"name": "HOST - DMZ31.2 - PROXY"}},
+        "translatedService": translated_service,
+    }
+
+
+def install_pair_reads(
+    router: Any,
+    *,
+    firewall: dict[str, Any] | None = None,
+    nat: dict[str, Any] | None = None,
+) -> None:
+    """Both GETs the publication performs: the existence check, then the read-back.
+
+    The first call to each path is the pre-flight (404, so nothing is overwritten); the
+    second is the read-back after the create, which returns the stored rule.
+    """
+    counters = {"firewall": 0, "nat": 0}
+
+    def firewall_side_effect(request: Any) -> httpx.Response:
+        counters["firewall"] += 1
+        if counters["firewall"] == 1:
+            return httpx.Response(404, json={"error": "resourceNotFound"})
+        return httpx.Response(200, json=firewall or published_firewall_payload())
+
+    def nat_side_effect(request: Any) -> httpx.Response:
+        counters["nat"] += 1
+        if counters["nat"] == 1:
+            return httpx.Response(404, json={"error": "resourceNotFound"})
+        return httpx.Response(200, json=nat or published_nat_payload())
+
+    router.get(f"{FIREWALL_COLLECTION}/publish-proxy-https").mock(side_effect=firewall_side_effect)
+    router.get(f"{IPV4_URL}/publish-proxy-https").mock(side_effect=nat_side_effect)
+
+
 async def test_publish_dry_run_returns_the_plan_and_writes_nothing(router: Any) -> None:
     install_publish_reads(router)
     install_absent_rules(router)
@@ -1606,33 +1674,17 @@ async def test_publish_dry_run_returns_the_plan_and_writes_nothing(router: Any) 
 
 async def test_publish_applies_the_pair_with_the_live_bodies(router: Any) -> None:
     install_publish_reads(router)
-    install_absent_rules(router)
     firewall_route = router.post(FIREWALL_COLLECTION).mock(
-        return_value=httpx.Response(
-            201,
-            json={
-                "id": UUID,
-                "ipFamily": "ipv4",
-                "name": "publish-proxy-https",
-                "ruleType": "firewall",
-                "enabled": True,
-                "action": "accept",
-                "sourceZones": {"zones": [{"name": "WAN"}]},
-                "destinationZones": {"zones": [{"name": "DMZ"}]},
-                "sourceNetworks": {"any": True},
-                "destinationNetworks": {"ipv4Addresses": [{"name": "#Port1"}]},
-                "servicesOrGroups": {"services": [{"name": "NETBIRD - HTTPS 8443 TCP"}]},
-                "logTraffic": True,
-            },
-        )
+        return_value=httpx.Response(201, json=published_firewall_payload())
     )
+    install_pair_reads(router)
     nat_route = router.post(IPV4_URL).mock(
         return_value=httpx.Response(201, json={**IPV4_RULE, "linkedFirewallRule": None})
     )
 
     result = await call_tool("publish_wan_service", {**PUBLISH_REQUEST, "apply": True})
 
-    assert result.is_error is False
+    assert result.is_error is False, result.content[0].text
     output = result.structured_content
     assert output["applied"] is True
     assert output["firewallRule"]["name"] == "publish-proxy-https"
@@ -1665,12 +1717,14 @@ async def test_publish_sends_translated_service_when_the_internal_port_differs(
     router: Any,
 ) -> None:
     install_publish_reads(router)
-    install_absent_rules(router)
     router.post(FIREWALL_COLLECTION).mock(
         return_value=httpx.Response(201, json={**ipv4_publish_response()})
     )
     nat_route = router.post(IPV4_URL).mock(
         return_value=httpx.Response(201, json={**IPV4_RULE, "linkedFirewallRule": None})
+    )
+    install_pair_reads(
+        router, nat=published_nat_payload(translated_service={"name": "HTTP - 8080 TCP"})
     )
 
     result = await call_tool(
@@ -1682,10 +1736,38 @@ async def test_publish_sends_translated_service_when_the_internal_port_differs(
         },
     )
 
-    assert result.is_error is False
+    assert result.is_error is False, result.content[0].text
     assert result.structured_content["plan"]["translatesService"] is True
     nat = json.loads(nat_route.calls.last.request.content)
     assert nat["translatedService"] == {"name": "HTTP - 8080 TCP"}
+
+
+async def test_publish_warns_when_the_applied_pair_disagrees_with_the_plan(
+    router: Any,
+) -> None:
+    """A create that is accepted but coerced must not read as a clean publication."""
+    install_publish_reads(router)
+    router.post(FIREWALL_COLLECTION).mock(
+        return_value=httpx.Response(201, json=published_firewall_payload())
+    )
+    router.post(IPV4_URL).mock(
+        return_value=httpx.Response(201, json={**IPV4_RULE, "linkedFirewallRule": None})
+    )
+    install_pair_reads(
+        router,
+        firewall=published_firewall_payload(destination_zone="WAN"),
+        nat=published_nat_payload(translated_service=None),
+    )
+
+    result = await call_tool(
+        "publish_wan_service",
+        {**PUBLISH_REQUEST, "internal_service": "HTTP - 8080 TCP", "apply": True},
+    )
+
+    assert result.is_error is False, result.content[0].text
+    warnings = " ".join(result.structured_content["warnings"])
+    assert "destination zone" in warnings
+    assert "translatedService" in warnings
 
 
 def ipv4_publish_response() -> dict[str, Any]:

@@ -5,6 +5,42 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.1] - 2026-12-18
+
+**Patch release: the publication verifies the pair it created, and a live run closes the one open
+question of 0.12.0.** `publish_wan_service` now re-reads both rules after a live publication and
+reports every member the appliance coerced, dropped or defaulted in `warnings` — an accepted
+create is not a promise. The lab run behind the release proves that `translatedService` **is**
+stored (and removed again by an explicit `null`), so the port-translation path is no longer
+contract-only, and that the published pair carries `#PortN`, the internal destination zone and no
+`linkedFirewallRule`. Three live artefacts join the repository: a read-surface conformance sweep
+that validates every live answer against its published output schema (98 calls, no drift), a
+guarded disposable write probe behind `SOPHOS_LIVE_WRITE=1`, and a concurrency/latency probe. The
+tool surface is unchanged (113 tools); the default catalog moves by +137 bytes, the read-back
+sentence in the description.
+
+### Changed
+
+- **`publish_wan_service` reads the created pair back (`tools/nat_rules.py`)**: after both rules
+  exist, `_verify_pair` re-reads them and emits a warning for any disagreement with the plan —
+  enabled state, action, the `#PortN` destination, the destination zone, the published service, the
+  translated host, a stray `linkedFirewallRule`, or a `translatedService` that does not match the
+  request. The pair is never rolled back at that point: the rules exist, and a second unverified
+  write is worse than a precise warning.
+
+### Added
+
+- **`tests/live/test_live_conformance.py`**: every read tool's live answer validated against its
+  published output schema, the pagination contract on every paginated list, `#<hardwareName>` for
+  every interface, and the sanitized 404.
+- **`tests/live/test_live_write_probe.py`**: guarded (`SOPHOS_LIVE_WRITE=1`) disposable write
+  validation — `translatedService` stored and removed, the publication pair verified, cleanup
+  asserted.
+- **`scripts/live_concurrency_probe.py`**: per-collection p50/max latency, concurrent-list
+  speed-up and the invocation-budget behaviour.
+- **`docs/live-evidence/live-hardening-2026-12-18.md`**: the record of both runs and what they do
+  not prove.
+
 ## [0.12.0] - 2026-12-18
 
 **Minor release: publish an inbound service on a WAN interface in one call.** The new

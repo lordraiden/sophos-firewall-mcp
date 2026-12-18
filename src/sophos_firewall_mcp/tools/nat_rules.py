@@ -525,6 +525,98 @@ class NatAdapter(DomainAdapter):
             return str(exc)
         return None
 
+    async def _verify_pair(
+        self,
+        request: PublishWanServiceInput,
+        *,
+        interface_object: str,
+        destination_zone: str,
+        wan_service: str,
+        internal_host: str,
+        translates: bool,
+    ) -> list[str]:
+        """Re-read both created rules and report where the appliance disagreed with the plan.
+
+        A create is not a promise: the appliance can coerce, drop or default a member (a
+        ``translatedService`` that is accepted and silently ignored is the case that
+        matters). The pair exists by the time this runs, so every difference becomes a
+        warning rather than a rollback: deleting it here would be a second unverified write
+        on top of a state the caller has not seen yet.
+        """
+        try:
+            firewall = project_ipv4_rule(
+                await self._get_item(
+                    _item_path(_FIREWALL_IPV4_ITEM, request.name),
+                    f"firewall rule {request.name!r}",
+                )
+            )
+            nat = project_nat_rule(
+                await self._get_item(
+                    _rule_path(IPV4_RULES_PATH, request.name), f"NAT rule {request.name!r}"
+                )
+            )
+        except (SophosAPIError, ToolError) as exc:
+            return [
+                "the created pair could not be read back to confirm the applied state "
+                f"({exc}); check it with firewall_rule_get and nat_rule_get"
+            ]
+
+        warnings: list[str] = []
+
+        def names(match: Any, member: str) -> list[str]:
+            """Member names of a match object, tolerating an omitted or other-family match."""
+            values = getattr(match, member, None) if match is not None else None
+            if values is None:
+                return []
+            return [str(item.name) for item in values if getattr(item, "name", None) is not None]
+
+        if firewall.enabled is not request.enabled:
+            warnings.append(
+                f"the firewall rule was applied enabled={firewall.enabled!r}, "
+                f"requested {request.enabled}"
+            )
+        if firewall.action != "accept":
+            warnings.append(f"the firewall rule action is {firewall.action!r}, expected 'accept'")
+        if interface_object not in names(firewall.destinationNetworks, "ipv4Addresses"):
+            warnings.append(
+                f"the firewall rule destination is not the interface object "
+                f"{interface_object!r}"
+            )
+        if destination_zone not in names(firewall.destinationZones, "zones"):
+            warnings.append(
+                f"the firewall rule destination zone is not {destination_zone!r}, so the "
+                "publication may match no traffic"
+            )
+        if wan_service not in names(firewall.servicesOrGroups, "services"):
+            warnings.append(
+                f"the firewall rule does not carry the published service {wan_service!r}"
+            )
+
+        if nat.enabled is not request.enabled:
+            warnings.append(
+                f"the NAT rule was applied enabled={nat.enabled!r}, requested " f"{request.enabled}"
+            )
+        if interface_object not in names(nat.originalDestinationNetworks, "ipv4Addresses"):
+            warnings.append(f"the NAT rule original destination is not {interface_object!r}")
+        translated = getattr(nat.translatedDestination, "ipv4Address", None)
+        if getattr(translated, "name", None) != internal_host:
+            warnings.append(
+                f"the NAT rule translates to {getattr(translated, 'name', None)!r}, expected "
+                f"{internal_host!r}"
+            )
+        if nat.linkedFirewallRule is not None:
+            warnings.append(
+                "the NAT rule carries a linkedFirewallRule, which an inbound publication "
+                "does not need"
+            )
+        if (nat.translatedService is not None) is not translates:
+            warnings.append(
+                "the NAT rule translatedService does not match the request: "
+                f"applied {nat.translatedService!r}, expected "
+                f"{'a port translation' if translates else 'none'}"
+            )
+        return warnings
+
     async def publish_wan_service(self, request: PublishWanServiceInput) -> PublishWanServiceOutput:
         """Validate, plan and (when ``apply``) create the DNAT rule and its firewall rule."""
         interface = await self._read_object(INTERFACES_PATH, request.wan_interface, "interface")
@@ -709,6 +801,16 @@ class NatAdapter(DomainAdapter):
                 "firewall_rule_delete before retrying: on its own it admits inbound traffic."
             ) from exc
         nat_rule = project_nat_rule(nat_payload)
+        warnings.extend(
+            await self._verify_pair(
+                request,
+                interface_object=interface_object,
+                destination_zone=destination_zone,
+                wan_service=wan_service.name,
+                internal_host=request.internal_host,
+                translates=translates,
+            )
+        )
         return PublishWanServiceOutput(
             applied=True,
             plan=plan,
@@ -941,7 +1043,9 @@ def register_nat_tools(server: MCPServer[AppContext], *, read_only: bool) -> Non
             "apply=true creates the firewall rule, then the DNAT rule, and deletes the "
             "firewall rule again when the DNAT create is rejected, so the pair is never left "
             "half-applied -- except when the DNAT outcome is a transport timeout, which "
-            "cannot be compensated safely and is reported as unknown. Neither rule is linked "
+            "cannot be compensated safely and is reported as unknown. After a live "
+            "publication both rules are read back, and every member the appliance coerced, "
+            "dropped or defaulted is reported in warnings. Neither rule is linked "
             "through linkedFirewallRule: an inbound DNAT publication is two rules, and a link "
             "translates nothing. IPv4 only; IPv6 NAT has a different translatedDestination "
             "shape. A live publication (apply=true, enabled=true) requires confirmation. "
