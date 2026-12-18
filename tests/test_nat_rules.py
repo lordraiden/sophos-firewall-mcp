@@ -68,6 +68,7 @@ MUTATION_TOOLS = {
     "nat_rule_update",
     "nat_rule_delete",
     "nat_rule_move",
+    "publish_wan_service",
 }
 ALL_TOOLS = READ_TOOLS | MUTATION_TOOLS
 
@@ -213,11 +214,11 @@ def router() -> Any:
 # -- Discovery, annotations and read-only mode ----------------------------------------
 
 
-async def test_registers_exactly_the_six_curated_tools():
+async def test_registers_exactly_the_curated_tools():
     tools = await tools_by_name()
 
     assert set(tools) == ALL_TOOLS
-    assert len(tools) == 6
+    assert len(tools) == 7
     for tool in tools.values():
         assert tool.title
         assert tool.description
@@ -255,7 +256,7 @@ async def test_mutation_tools_declare_explicit_hints():
         assert isinstance(annotations["destructiveHint"], bool)
         assert isinstance(annotations["idempotentHint"], bool)
 
-    for name in ("nat_rule_create", "nat_rule_create"):
+    for name in ("nat_rule_create", "nat_rule_create", "publish_wan_service"):
         annotations = tools[name].annotations.model_dump(by_alias=True, exclude_none=True)
         assert annotations["destructiveHint"] is False
         assert annotations["idempotentHint"] is False
@@ -296,7 +297,7 @@ async def test_input_schema_is_closed_and_excludes_the_context_parameter():
         for definition in schema.get("$defs", {}):
             if "additionalProperties" in schema["$defs"][definition]:
                 assert schema["$defs"][definition]["additionalProperties"] is False
-        assert name.startswith("nat_rule_")
+        assert name.startswith("nat_rule_") or name == "publish_wan_service"
 
 
 async def test_create_input_schema_requires_position_for_both_families():
@@ -363,7 +364,9 @@ async def test_list_ipv4_sends_pagination_and_one_name_filter(router: Any):
 
     page = result.structured_content
     assert page["items"][0]["name"] == "outbound-masq"
-    assert page["items"][0]["position"] == 11
+    # A filtered list publishes no derived position: the appliance's order is the filtered
+    # sequence, so the index would be rank 1 in it, not position 11 in the rule base.
+    assert page["items"][0]["position"] is None
     assert page["pages"] == {
         "current": 2,
         "size": 10,
@@ -371,6 +374,21 @@ async def test_list_ipv4_sends_pagination_and_one_name_filter(router: Any):
         "total": 3,
         "items": 25,
     }
+
+
+async def test_list_unfiltered_derives_the_evaluation_position(router: Any):
+    """Without a name filter the page offset still yields the rule base position."""
+    route = router.get(IPV4_URL).mock(
+        return_value=httpx.Response(
+            200, json={"items": [IPV4_RULE], "pages": {"current": 2, "size": 10, "total": 3}}
+        )
+    )
+
+    result = await call_tool("nat_rule_list", {"page": 2, "page_size": 10})
+
+    assert result.is_error is False
+    assert "nameContains" not in route.calls.last.request.url.params
+    assert result.structured_content["items"][0]["position"] == 11
 
 
 async def test_list_ipv6_sends_default_pagination(router: Any):
@@ -1461,3 +1479,410 @@ async def test_list_descriptions_state_the_page_size_and_the_duplicated_payload(
         assert "~44 KB" in description, name
         assert "structuredContent" in description, name
         assert "read one of them, not both" in description, name
+
+
+# -- Publishing a WAN service (composite) ---------------------------------------------
+#
+# The fixture below is the pair the lab appliance actually stores for a published
+# service: a DNAT rule whose original destination is the WAN interface's system object
+# (#Port1) plus an accepting firewall rule whose destination is that same object and
+# whose destination zone is the internal one.
+
+INTERFACES_URL = f"{BASE}/network/interfaces/network-interfaces"
+ZONES_URL = f"{BASE}/network/zones"
+ADDRESSES_URL = f"{BASE}/network/addresses/ipv4"
+SERVICES_URL = f"{BASE}/network/services"
+FIREWALL_COLLECTION = f"{BASE}/firewall/rules/ipv4"
+
+WAN_INTERFACE: dict[str, Any] = {
+    "name": "WAN",
+    "hardwareName": "Port1",
+    "zone": {"name": "WAN"},
+    "ipv4": {"ipv4Address": "203.0.113.2", "cidr": 24},
+}
+DMZ_INTERFACE: dict[str, Any] = {
+    "name": "DMZ.31 - PROXY",
+    "hardwareName": "Port3.21",
+    "zone": {"name": "DMZ"},
+    "ipv4": {"ipv4Address": "10.10.31.1", "cidr": 28},
+}
+WAN_ZONE: dict[str, Any] = {"name": "WAN", "type": "wan"}
+DMZ_ZONE: dict[str, Any] = {"name": "DMZ", "type": "dmz"}
+INTERFACE_OBJECT: dict[str, Any] = {
+    "name": "#Port1",
+    "type": "ipv4Address",
+    "ipv4Address": "203.0.113.2",
+}
+INTERNAL_HOST: dict[str, Any] = {
+    "name": "HOST - DMZ31.2 - PROXY",
+    "type": "ipv4Address",
+    "ipv4Address": "10.10.31.2",
+}
+PUBLIC_SERVICE: dict[str, Any] = {
+    "name": "NETBIRD - HTTPS 8443 TCP",
+    "type": "tcpOrUdp",
+    "services": [{"protocol": "tcp", "destinationPort": {"from": 8443, "to": 8443}}],
+}
+INTERNAL_SERVICE: dict[str, Any] = {
+    "name": "HTTP - 8080 TCP",
+    "type": "tcpOrUdp",
+    "services": [{"protocol": "tcp", "destinationPort": {"from": 8080, "to": 8080}}],
+}
+
+PUBLISH_REQUEST: dict[str, Any] = {
+    "name": "publish-proxy-https",
+    "wan_interface": "WAN",
+    "wan_service": "NETBIRD - HTTPS 8443 TCP",
+    "internal_host": "HOST - DMZ31.2 - PROXY",
+    "firewall_position": "top",
+    "nat_position": "top",
+}
+
+
+def install_publish_reads(router: Any, *, host: dict[str, Any] = INTERNAL_HOST) -> None:
+    """Install the read routes a publication resolves before writing anything."""
+    router.get(f"{INTERFACES_URL}/WAN").mock(return_value=httpx.Response(200, json=WAN_INTERFACE))
+    router.get(f"{INTERFACES_URL}/DMZ.31%20-%20PROXY").mock(
+        return_value=httpx.Response(200, json=DMZ_INTERFACE)
+    )
+    router.get(f"{ZONES_URL}/WAN").mock(return_value=httpx.Response(200, json=WAN_ZONE))
+    router.get(f"{ZONES_URL}/DMZ").mock(return_value=httpx.Response(200, json=DMZ_ZONE))
+    router.get(f"{ADDRESSES_URL}/%23Port1").mock(
+        return_value=httpx.Response(200, json=INTERFACE_OBJECT)
+    )
+    router.get(f"{ADDRESSES_URL}/{host['name'].replace(' ', '%20')}").mock(
+        return_value=httpx.Response(200, json=host)
+    )
+    router.get(
+        SERVICES_URL.format()
+        if "{" in SERVICES_URL
+        else f"{SERVICES_URL}/NETBIRD%20-%20HTTPS%208443%20TCP"
+    ).mock(return_value=httpx.Response(200, json=PUBLIC_SERVICE))
+    router.get(f"{SERVICES_URL}/HTTP%20-%208080%20TCP").mock(
+        return_value=httpx.Response(200, json=INTERNAL_SERVICE)
+    )
+    router.get(INTERFACES_URL).mock(
+        return_value=httpx.Response(200, json={"items": [WAN_INTERFACE, DMZ_INTERFACE]})
+    )
+
+
+def install_absent_rules(router: Any) -> None:
+    """The publication refuses to overwrite: both rule bases must answer 404."""
+    router.get(f"{FIREWALL_COLLECTION}/publish-proxy-https").mock(
+        return_value=httpx.Response(404, json={"error": "resourceNotFound"})
+    )
+    router.get(f"{IPV4_URL}/publish-proxy-https").mock(
+        return_value=httpx.Response(404, json={"error": "resourceNotFound"})
+    )
+
+
+async def test_publish_dry_run_returns_the_plan_and_writes_nothing(router: Any) -> None:
+    install_publish_reads(router)
+    install_absent_rules(router)
+    post_firewall = router.post(FIREWALL_COLLECTION).mock(return_value=httpx.Response(500))
+    post_nat = router.post(IPV4_URL).mock(return_value=httpx.Response(500))
+
+    result = await call_tool("publish_wan_service", PUBLISH_REQUEST)
+
+    assert result.is_error is False
+    output = result.structured_content
+    assert output["applied"] is False
+    assert output["firewallRule"] is None
+    assert output["natRule"] is None
+    plan = output["plan"]
+    assert plan["wanInterface"] == "WAN"
+    assert plan["wanInterfaceObject"] == "#Port1"
+    assert plan["wanZone"] == "WAN"
+    assert plan["destinationZone"] == "DMZ"
+    assert plan["internalHost"] == "HOST - DMZ31.2 - PROXY"
+    assert plan["internalAddress"] == "10.10.31.2"
+    assert plan["translatesService"] is False
+    assert plan["firewallPosition"] == "top"
+    assert plan["wanService"]["destinationPort"] == 8443
+    assert "#Port1" in plan["expectedMatch"]
+    assert post_firewall.call_count == 0
+    assert post_nat.call_count == 0
+
+
+async def test_publish_applies_the_pair_with_the_live_bodies(router: Any) -> None:
+    install_publish_reads(router)
+    install_absent_rules(router)
+    firewall_route = router.post(FIREWALL_COLLECTION).mock(
+        return_value=httpx.Response(
+            201,
+            json={
+                "id": UUID,
+                "ipFamily": "ipv4",
+                "name": "publish-proxy-https",
+                "ruleType": "firewall",
+                "enabled": True,
+                "action": "accept",
+                "sourceZones": {"zones": [{"name": "WAN"}]},
+                "destinationZones": {"zones": [{"name": "DMZ"}]},
+                "sourceNetworks": {"any": True},
+                "destinationNetworks": {"ipv4Addresses": [{"name": "#Port1"}]},
+                "servicesOrGroups": {"services": [{"name": "NETBIRD - HTTPS 8443 TCP"}]},
+                "logTraffic": True,
+            },
+        )
+    )
+    nat_route = router.post(IPV4_URL).mock(
+        return_value=httpx.Response(201, json={**IPV4_RULE, "linkedFirewallRule": None})
+    )
+
+    result = await call_tool("publish_wan_service", {**PUBLISH_REQUEST, "apply": True})
+
+    assert result.is_error is False
+    output = result.structured_content
+    assert output["applied"] is True
+    assert output["firewallRule"]["name"] == "publish-proxy-https"
+    assert output["natRule"]["name"] == "outbound-masq"
+
+    firewall = json.loads(firewall_route.calls.last.request.content)
+    assert firewall["name"] == "publish-proxy-https"
+    assert firewall["action"] == "accept"
+    assert firewall["enabled"] is True
+    assert firewall["position"] == "top"
+    assert firewall["sourceZones"] == {"zones": [{"name": "WAN"}]}
+    assert firewall["destinationZones"] == {"zones": [{"name": "DMZ"}]}
+    assert firewall["destinationNetworks"] == {"ipv4Addresses": [{"name": "#Port1"}]}
+    assert firewall["servicesOrGroups"] == {"services": [{"name": "NETBIRD - HTTPS 8443 TCP"}]}
+    assert "ipFamily" not in firewall
+
+    nat = json.loads(nat_route.calls.last.request.content)
+    assert nat["name"] == "publish-proxy-https"
+    assert nat["inboundInterfaces"] == {"interfaces": [{"name": "WAN"}]}
+    assert nat["outboundInterfaces"] == {"any": True}
+    assert nat["originalDestinationNetworks"] == {"ipv4Addresses": [{"name": "#Port1"}]}
+    assert nat["originalServicesOrGroups"] == {"services": [{"name": "NETBIRD - HTTPS 8443 TCP"}]}
+    assert nat["translatedDestination"] == {"ipv4Address": {"name": "HOST - DMZ31.2 - PROXY"}}
+    assert "translatedService" not in nat
+    assert "linkedFirewallRule" not in nat
+    assert nat["enabled"] is True
+
+
+async def test_publish_sends_translated_service_when_the_internal_port_differs(
+    router: Any,
+) -> None:
+    install_publish_reads(router)
+    install_absent_rules(router)
+    router.post(FIREWALL_COLLECTION).mock(
+        return_value=httpx.Response(201, json={**ipv4_publish_response()})
+    )
+    nat_route = router.post(IPV4_URL).mock(
+        return_value=httpx.Response(201, json={**IPV4_RULE, "linkedFirewallRule": None})
+    )
+
+    result = await call_tool(
+        "publish_wan_service",
+        {
+            **PUBLISH_REQUEST,
+            "internal_service": "HTTP - 8080 TCP",
+            "apply": True,
+        },
+    )
+
+    assert result.is_error is False
+    assert result.structured_content["plan"]["translatesService"] is True
+    nat = json.loads(nat_route.calls.last.request.content)
+    assert nat["translatedService"] == {"name": "HTTP - 8080 TCP"}
+
+
+def ipv4_publish_response() -> dict[str, Any]:
+    return {
+        "id": UUID,
+        "ipFamily": "ipv4",
+        "name": "publish-proxy-https",
+        "ruleType": "firewall",
+        "enabled": True,
+        "action": "accept",
+        "sourceZones": {"zones": [{"name": "WAN"}]},
+        "destinationZones": {"zones": [{"name": "DMZ"}]},
+        "sourceNetworks": {"any": True},
+        "destinationNetworks": {"ipv4Addresses": [{"name": "#Port1"}]},
+        "servicesOrGroups": {"services": [{"name": "NETBIRD - HTTPS 8443 TCP"}]},
+    }
+
+
+async def test_publish_rolls_back_the_firewall_rule_when_the_nat_create_is_rejected(
+    router: Any,
+) -> None:
+    install_publish_reads(router)
+    install_absent_rules(router)
+    router.post(FIREWALL_COLLECTION).mock(
+        return_value=httpx.Response(201, json=ipv4_publish_response())
+    )
+    router.post(IPV4_URL).mock(
+        return_value=httpx.Response(
+            400, json={"error": "invalidParameter", "message": "translatedService is invalid"}
+        )
+    )
+    delete_route = router.delete(f"{FIREWALL_COLLECTION}/publish-proxy-https").mock(
+        return_value=httpx.Response(204)
+    )
+
+    result = await call_tool("publish_wan_service", {**PUBLISH_REQUEST, "apply": True})
+
+    assert result.is_error is True
+    assert "removed again" in result.content[0].text
+    assert delete_route.call_count == 1
+
+
+async def test_publish_does_not_roll_back_when_the_nat_outcome_is_unknown(router: Any) -> None:
+    install_publish_reads(router)
+    install_absent_rules(router)
+    router.post(FIREWALL_COLLECTION).mock(
+        return_value=httpx.Response(201, json=ipv4_publish_response())
+    )
+    router.post(IPV4_URL).mock(side_effect=httpx.ConnectTimeout("timed out"))
+    delete_route = router.delete(f"{FIREWALL_COLLECTION}/publish-proxy-https").mock(
+        return_value=httpx.Response(204)
+    )
+
+    result = await call_tool("publish_wan_service", {**PUBLISH_REQUEST, "apply": True})
+
+    assert result.is_error is True
+    assert "may or may not have been created" in result.content[0].text
+    assert delete_route.call_count == 0
+
+
+async def test_publish_rejects_an_interface_outside_a_wan_zone(router: Any) -> None:
+    router.get(f"{INTERFACES_URL}/WAN").mock(
+        return_value=httpx.Response(200, json={**WAN_INTERFACE, "zone": {"name": "LAN"}})
+    )
+    router.get(f"{ZONES_URL}/LAN").mock(
+        return_value=httpx.Response(200, json={"name": "LAN", "type": "lan"})
+    )
+    post = router.post(FIREWALL_COLLECTION).mock(return_value=httpx.Response(500))
+
+    result = await call_tool("publish_wan_service", PUBLISH_REQUEST)
+
+    assert result.is_error is True
+    assert "not of type 'wan'" in result.content[0].text
+    assert post.call_count == 0
+
+
+async def test_publish_rejects_a_missing_interface_object(router: Any) -> None:
+    router.get(f"{INTERFACES_URL}/WAN").mock(return_value=httpx.Response(200, json=WAN_INTERFACE))
+    router.get(f"{ZONES_URL}/WAN").mock(return_value=httpx.Response(200, json=WAN_ZONE))
+    router.get(f"{ADDRESSES_URL}/%23Port1").mock(
+        return_value=httpx.Response(404, json={"error": "resourceNotFound"})
+    )
+    post = router.post(FIREWALL_COLLECTION).mock(return_value=httpx.Response(500))
+
+    result = await call_tool("publish_wan_service", PUBLISH_REQUEST)
+
+    assert result.is_error is True
+    assert "#Port1" in result.content[0].text
+    assert post.call_count == 0
+
+
+async def test_publish_rejects_the_wan_zone_as_destination_zone(router: Any) -> None:
+    router.get(f"{INTERFACES_URL}/WAN").mock(return_value=httpx.Response(200, json=WAN_INTERFACE))
+    router.get(f"{ZONES_URL}/WAN").mock(return_value=httpx.Response(200, json=WAN_ZONE))
+    router.get(f"{ADDRESSES_URL}/%23Port1").mock(
+        return_value=httpx.Response(200, json=INTERFACE_OBJECT)
+    )
+    router.get(f"{SERVICES_URL}/NETBIRD%20-%20HTTPS%208443%20TCP").mock(
+        return_value=httpx.Response(200, json=PUBLIC_SERVICE)
+    )
+    router.get(f"{ADDRESSES_URL}/HOST%20-%20DMZ31.2%20-%20PROXY").mock(
+        return_value=httpx.Response(200, json=INTERNAL_HOST)
+    )
+    post = router.post(FIREWALL_COLLECTION).mock(return_value=httpx.Response(500))
+
+    result = await call_tool("publish_wan_service", {**PUBLISH_REQUEST, "destination_zone": "WAN"})
+
+    assert result.is_error is True
+    assert "is the WAN zone" in result.content[0].text
+    assert post.call_count == 0
+
+
+async def test_publish_refuses_to_overwrite_an_existing_rule(router: Any) -> None:
+    install_publish_reads(router)
+    router.get(f"{FIREWALL_COLLECTION}/publish-proxy-https").mock(
+        return_value=httpx.Response(200, json=ipv4_publish_response())
+    )
+    post = router.post(FIREWALL_COLLECTION).mock(return_value=httpx.Response(500))
+
+    result = await call_tool("publish_wan_service", PUBLISH_REQUEST)
+
+    assert result.is_error is True
+    assert "already exists" in result.content[0].text
+    assert post.call_count == 0
+
+
+async def test_create_rejects_a_link_without_a_translation_without_any_request(
+    router: Any,
+) -> None:
+    post = router.post(IPV4_URL).mock(return_value=httpx.Response(201, json=IPV4_RULE))
+
+    result = await call_tool(
+        "nat_rule_create",
+        {
+            "name": "inert",
+            "position": "top",
+            "linked_firewall_rule": {"name": "allow-web"},
+            "original_services_or_groups": {"any": True},
+            "inbound_interfaces": {"any": True},
+            "outbound_interfaces": {"any": True},
+            "original_source_networks": {"any": True},
+            "original_destination_networks": {"any": True},
+        },
+    )
+
+    assert result.is_error is True
+    assert "does not translate anything" in result.content[0].text
+    assert post.call_count == 0
+
+
+async def test_create_rejects_a_linked_firewall_rule_that_does_not_exist(router: Any) -> None:
+    router.get(f"{FIREWALL_COLLECTION}/allow-web").mock(
+        return_value=httpx.Response(404, json={"error": "resourceNotFound"})
+    )
+    post = router.post(IPV4_URL).mock(return_value=httpx.Response(201, json=IPV4_RULE))
+
+    result = await call_tool(
+        "nat_rule_create",
+        {
+            "name": "dnat",
+            "position": "top",
+            "linked_firewall_rule": {"name": "allow-web"},
+            "original_services_or_groups": {"any": True},
+            "inbound_interfaces": {"any": True},
+            "outbound_interfaces": {"any": True},
+            "original_source_networks": {"any": True},
+            "original_destination_networks": {"any": True},
+            "translated_destination": {"ipv4_address": {"name": "host"}},
+        },
+    )
+
+    assert result.is_error is True
+    assert "linked firewall rule 'allow-web' does not exist" in result.content[0].text
+    assert post.call_count == 0
+
+
+async def test_create_rejects_a_translated_service_that_does_not_exist(router: Any) -> None:
+    router.get(f"{SERVICES_URL}/nope").mock(
+        return_value=httpx.Response(404, json={"error": "resourceNotFound"})
+    )
+    post = router.post(IPV4_URL).mock(return_value=httpx.Response(201, json=IPV4_RULE))
+
+    result = await call_tool(
+        "nat_rule_create",
+        {
+            "name": "dnat",
+            "position": "top",
+            "original_services_or_groups": {"any": True},
+            "inbound_interfaces": {"any": True},
+            "outbound_interfaces": {"any": True},
+            "original_source_networks": {"any": True},
+            "original_destination_networks": {"any": True},
+            "translated_destination": {"ipv4_address": {"name": "host"}},
+            "translated_service": {"name": "nope"},
+        },
+    )
+
+    assert result.is_error is True
+    assert "translated service object 'nope' does not exist" in result.content[0].text
+    assert post.call_count == 0

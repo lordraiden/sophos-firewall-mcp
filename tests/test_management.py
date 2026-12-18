@@ -275,11 +275,11 @@ async def test_no_argument_tools_publish_no_input_properties() -> None:
 
 
 async def test_the_default_surface_is_unchanged() -> None:
-    """Unset ``SOPHOS_TOOL_DOMAINS`` still publishes exactly the 112-tool default surface."""
+    """Unset ``SOPHOS_TOOL_DOMAINS`` still publishes exactly the 113-tool default surface."""
     server = create_server(make_settings())
     names = [tool.name for tool in await server.list_tools()]
 
-    assert len(names) == 112
+    assert len(names) == 113
     assert not set(names) & set(EXPECTED_TOOLS)
 
 
@@ -971,23 +971,23 @@ async def selection_text(
 
 def test_the_opt_in_catalog_constants_are_consistent() -> None:
     assert OPT_IN_TOOL_COUNT == 14
-    assert ALL_TOOL_COUNT == 126
+    assert ALL_TOOL_COUNT == 127
     assert ALL_READ_ONLY_TOOL_COUNT == 88
 
 
 async def test_the_default_surface_text_is_unchanged() -> None:
-    """Six default domains keep the pre-existing six-domain / 112-tool wording."""
+    """Six default domains keep the pre-existing six-domain / 113-tool wording."""
     server, contents = await selection_text(None)
 
     assert (
         "All 6 domains are enabled (firewall, nat, objects, users, network and audit): "
-        "112 tools (74 read-only, 38 mutations)." in contents["sophos://coverage"]
+        "113 tools (74 read-only, 39 mutations)." in contents["sophos://coverage"]
     )
     assert (
         "| Domains enabled in this process | firewall, nat, objects, users, network and audit "
         "(all 6) |" in contents["sophos://api/surface"]
     )
-    assert "`tools/list` is one page of 112 tools (~494KB)" in contents["sophos://conventions"]
+    assert "`tools/list` is one page of 113 tools" in contents["sophos://conventions"]
     assert "All 6 domains are enabled" in contents["sophos://read-only-policy"]
 
 
@@ -998,7 +998,7 @@ async def test_the_all_seven_surface_text_says_all_seven() -> None:
 
     expected = (
         "All 7 domains are enabled (firewall, nat, objects, users, network, audit and "
-        "management): 126 tools (88 read-only, 38 mutations)."
+        "management): 127 tools (88 read-only, 39 mutations)."
     )
     assert expected in contents["sophos://coverage"]
     assert expected in (server.instructions or "")
@@ -1007,24 +1007,24 @@ async def test_the_all_seven_surface_text_says_all_seven() -> None:
         "| Domains enabled in this process | firewall, nat, objects, users, network, audit and management (all 7) |"
         in surface
     )
-    assert "| Tools registered in this process | 126 (88 read-only, 38 mutations) |" in surface
+    assert "| Tools registered in this process | 127 (88 read-only, 39 mutations) |" in surface
     assert "| Operations exposed as tools | 165 |" in surface
     assert "| One-to-one tools over those operations | 121 |" in surface
     coverage = contents["sophos://coverage"]
-    assert "published as 126 tools: 121 tools map one-to-one" in coverage
+    assert "published as 127 tools: 121 tools map one-to-one" in coverage
     assert "| Management | 20 | 14 | read-only |" in coverage
     assert (
         "All 7 domains are enabled (firewall, nat, objects, users, network, audit and management)."
         in contents["sophos://read-only-policy"]
     )
-    assert "`tools/list` is one page of 126 tools" in contents["sophos://conventions"]
+    assert "`tools/list` is one page of 127 tools" in contents["sophos://conventions"]
 
 
 async def test_a_management_only_surface_uses_the_seven_domain_denominator() -> None:
     server, contents = await selection_text(("management",))
 
     expected = (
-        "This process enables 1 of the 7 domains (management): 14 of the 126 catalog tools "
+        "This process enables 1 of the 7 domains (management): 14 of the 127 catalog tools "
         "(14 read-only, 0 mutations). The firewall, nat, objects, users, network and audit "
         "domains are not enabled, so those tools are not registered."
     )
@@ -1046,17 +1046,17 @@ async def test_a_management_only_surface_uses_the_seven_domain_denominator() -> 
     assert "`tools/list` is one page of 14 tools" in contents["sophos://conventions"]
     for text in contents.values():
         assert "1 of the 6" not in text
-        assert "14 of the 112" not in text
+        assert "14 of the 113" not in text
         assert "management domains are not enabled" not in text
     assert "1 of the 6" not in (server.instructions or "")
-    assert "14 of the 112" not in (server.instructions or "")
+    assert "14 of the 113" not in (server.instructions or "")
 
 
 async def test_a_two_domain_mix_with_management_uses_the_seven_domain_denominator() -> None:
     _, contents = await selection_text(("firewall", "management"))
 
     expected = (
-        "This process enables 2 of the 7 domains (firewall and management): 22 of the 126 "
+        "This process enables 2 of the 7 domains (firewall and management): 22 of the 127 "
         "catalog tools (16 read-only, 6 mutations). The nat, objects, users, network and "
         "audit domains are not enabled, so those tools are not registered."
     )

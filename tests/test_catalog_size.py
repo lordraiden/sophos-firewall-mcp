@@ -199,7 +199,7 @@ async def test_the_catalog_stays_within_the_measured_budget() -> None:
     total = len(wire.encode("utf-8"))
     envelope = total - input_bytes - output_bytes - description_bytes
 
-    assert len(tools) == 112
+    assert len(tools) == 113
     assert input_bytes + output_bytes + description_bytes + envelope == total
     assert total <= int(MEASURED_CATALOG_BYTES * (1 + CATALOG_GROWTH_LIMIT)), (
         f"the catalog grew to {total} bytes; the measured budget is "
@@ -276,7 +276,7 @@ async def test_the_catalog_is_one_page_because_the_sdk_has_no_pagination_hook() 
         result = await client.list_tools()
 
     assert result.next_cursor is None
-    assert len(result.tools) == 112
+    assert len(result.tools) == 113
 
 
 async def test_the_model_facing_descriptions_survive_the_trim() -> None:
@@ -328,7 +328,7 @@ async def test_output_schemas_are_not_published_by_default() -> None:
     server = create_server(_settings(publish_output_schemas=False))
     tools = list(await server.list_tools())
 
-    assert len(tools) == 112
+    assert len(tools) == 113
     assert all(tool.output_schema is None for tool in tools)
     for internal in server._tool_manager.list_tools():
         assert internal.fn_metadata.output_schema is not None, internal.name
@@ -348,7 +348,7 @@ async def test_output_schemas_are_published_when_explicitly_requested() -> None:
     server = create_server(_settings(publish_output_schemas=True))
     tools = list(await server.list_tools())
 
-    assert len(tools) == 112
+    assert len(tools) == 113
     assert all(tool.output_schema is not None for tool in tools)
     assert sum(len(_compact(tool.output_schema)) for tool in tools) > 250_000
 

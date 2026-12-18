@@ -742,7 +742,8 @@ async def test_unused_object_is_not_verifiable_when_the_rule_scan_is_truncated(
     assert output["scan"]["truncated"] is True
 
 
-async def test_nat_without_rule_reports_a_missing_link(router: Any) -> None:
+async def test_nat_without_rule_accepts_an_unlinked_translation(router: Any) -> None:
+    """An unlinked DNAT publication is normal; only a broken link is a finding."""
     payload = nat_rule(name="dnat")
     del payload["linkedFirewallRule"]
     install(
@@ -757,12 +758,7 @@ async def test_nat_without_rule_reports_a_missing_link(router: Any) -> None:
         "audit_firewall_rules", {"checks": ["nat-without-rule"], "ip_family": "ipv4"}
     )
 
-    findings = result.structured_content["findings"]
-    assert len(findings) == 1
-    assert findings[0]["check"] == "nat-without-rule"
-    assert findings[0]["evidence"]["objectName"] == "dnat"
-    assert findings[0]["evidence"]["objectType"] == "nat-rule"
-    assert findings[0]["evidence"]["fields"] == ["linkedFirewallRule"]
+    assert result.structured_content["findings"] == []
 
 
 async def test_nat_without_rule_reports_a_link_to_a_missing_rule(router: Any) -> None:

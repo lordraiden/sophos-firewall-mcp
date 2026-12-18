@@ -9,6 +9,10 @@ for the build that was tested.
   of 15 November 2026.
 - [`api-write-capability-2026-11-16.md`](api-write-capability-2026-11-16.md) —
   the 16 November 2026 observation that the lab key can write.
+- [`publish-recon-2026-12-18.md`](publish-recon-2026-12-18.md) — read-only
+  reconstruction (18 December 2026) of how an inbound DNAT publication is
+  stored: the rule pair, the `#PortN` interface object and the null
+  `linkedFirewallRule`.
 - `<domain>.md` — one record file per domain, created by the domain issues
   (#27–#32).
 

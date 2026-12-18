@@ -54,9 +54,9 @@ KEY = "sfos_test_key_0123456789abcdef"
 BASE = f"https://{HOST}:4444/api/firewall-config/v1"
 
 #: The phase-2 exit-criteria surface (ADR-001 section 10, API-COVERAGE section 4).
-EXPECTED_TOOL_COUNT = 112
+EXPECTED_TOOL_COUNT = 113
 EXPECTED_READ_ONLY_TOOL_COUNT = 74
-EXPECTED_MUTATION_COUNT = 38
+EXPECTED_MUTATION_COUNT = 39
 
 #: The protocol revision the SDK negotiates by default with a modern server.
 MODERN_PROTOCOL_VERSION = "2026-07-28"

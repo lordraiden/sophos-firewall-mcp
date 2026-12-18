@@ -12,14 +12,14 @@ model-controlled actions (:mod:`sophos_firewall_mcp.tools`), resources are
 application-controlled passive context (:mod:`sophos_firewall_mcp.resources`) and prompts
 are user-controlled templates (:mod:`sophos_firewall_mcp.prompts`). The resources carry the
 REST API surface, the coverage matrix, the read-only policy and the calling conventions
-once, instead of repeating them in 112 tool descriptions; the prompts carry the three
+once, instead of repeating them in 113 tool descriptions; the prompts carry the three
 analysis workflows (audit the rule base, explain a flow, find unused objects). All three
 catalogs are static for the process lifetime.
 
 Domain selection
 ----------------
 ``SOPHOS_TOOL_DOMAINS`` narrows the tool surface to the domains a deployment needs, so a
-client is not handed 112 tool definitions when it uses six. The setting is a comma-separated
+client is not handed 113 tool definitions when it uses six. The setting is a comma-separated
 allowlist of the six stable identifiers in
 :data:`~sophos_firewall_mcp.config.TOOL_DOMAINS` plus the opt-in identifiers in
 :data:`~sophos_firewall_mcp.config.OPT_IN_TOOL_DOMAINS` (currently the read-only

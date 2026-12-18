@@ -13,7 +13,7 @@ appliance itself. Fourteen tools over twenty audited ``GET`` operations, in four
 
 Every tool is a read: they are registered in read-only mode as well, publish
 ``readOnlyHint: true`` and declare no risk level. The domain is **opt-in**: the default
-surface keeps its six domains and 112 tools, and ``management`` is published only when
+surface keeps its six domains and 113 tools, and ``management`` is published only when
 ``SOPHOS_TOOL_DOMAINS`` names it.
 
 Secrets stay out by construction. The adapter projects appliance payloads into bounded

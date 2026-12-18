@@ -87,6 +87,7 @@ __all__ = [
     "ExclusionsIpv6",
     "ExclusionsOutput",
     "FirewallAction",
+    "FirewallRuleOrderEntry",
     "FirewallRuleOutput",
     "FirewallRuleSummary",
     "GetFirewallRuleInput",
@@ -98,6 +99,7 @@ __all__ = [
     "Ipv6Networks",
     "ListFirewallRulesInput",
     "ListFirewallRulesOutput",
+    "ListFirewallRuleOrderOutput",
     "ListFirewallRuleSummariesOutput",
     "MoveFirewallRuleInput",
     "MoveFirewallRuleOutput",
@@ -1074,9 +1076,11 @@ class ListFirewallRulesInput(_ClosedModel):
 
     ``view`` selects how much of each rule is projected: ``full`` (the default) is the
     complete bounded rule, ``summary`` is the bounded triage projection (identity,
-    position, flags and match references). The security posture belongs to the full view
-    only, so ``include`` together with ``view="summary"`` is rejected before any request
-    instead of silently dropping the requested members.
+    position, flags and match references) and ``order`` is the narrow ordering projection
+    (position, name, IP family, enabled and action) for reading a whole rule base in one
+    page without the match references ``summary`` keeps. The security posture belongs to
+    the full view only, so ``include`` together with ``view="summary"`` or ``view="order"``
+    is rejected before any request instead of silently dropping the requested members.
     """
 
     ip_family: IpFamily
@@ -1127,15 +1131,17 @@ class ListFirewallRulesInput(_ClosedModel):
             "for the compact projection: null/absent means 'not returned', never 'disabled'."
         ),
     )
-    view: Literal["full", "summary"] = Field(
+    view: Literal["full", "summary", "order"] = Field(
         default="full",
         description=(
             "Output projection per rule. 'full' (default) returns the complete bounded rule; "
             "'summary' returns only the triage members (id, name, position, ipFamily, "
             "enabled, action, logTraffic, the zone/network/service references, schedule and "
-            "requiresAuthentication) and is much smaller for scanning a rule base. Summary "
-            "is for triage: read the rule before mutating or cloning it. include is "
-            "rejected with summary."
+            "requiresAuthentication) and is much smaller for scanning a rule base; 'order' "
+            "returns only position, name, ipFamily, enabled and action, which is the "
+            "narrowest projection for reading the evaluation order of a whole rule base in "
+            "one page. Summary and order are for triage: read the rule before mutating or "
+            "cloning it. include is rejected with summary and order."
         ),
     )
 
@@ -1145,10 +1151,10 @@ class ListFirewallRulesInput(_ClosedModel):
             raise ValueError(
                 "name_contains and name_not_equals are mutually exclusive; set at most one"
             )
-        if self.view == "summary" and self.include:
+        if self.view != "full" and self.include:
             raise ValueError(
                 "include requires view=full: the security posture is not part of the "
-                "summary projection"
+                f"{self.view} projection"
             )
         return self
 
@@ -1611,6 +1617,67 @@ class ListFirewallRuleSummariesOutput(ListFirewallRulesOutput):
     """
 
     items: list[FirewallRuleSummary]  # type: ignore[assignment]
+
+
+class FirewallRuleOrderEntry(_WireModel):
+    """The narrow order projection of one firewall rule (``view="order"``).
+
+    It answers one question -- which rule is evaluated first, and does it accept -- with
+    the smallest page this server can publish: the derived evaluation ``position``, the
+    name, the IP family and the applied flags. The match criteria, the timestamps and the
+    security posture are deliberately absent; ``view="summary"`` carries the match
+    references for triage and ``firewall_rule_get`` returns the full rule.
+
+    ``position`` follows the same contract as the other projections: an unfiltered list
+    derives it from the page offset and the item's index in the returned page, and a
+    filtered list publishes ``null`` because the returned order is the filtered sequence,
+    not the rule base's evaluation order. Any other member the appliance did not return is
+    omitted rather than published as ``null``.
+    """
+
+    position: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "1-based evaluation position in the rule base, or null when it is not "
+            "derivable: a filtered list, where the returned order is the filtered "
+            "sequence, never yields a position."
+        ),
+    )
+    name: str
+    ipFamily: Literal["ipv4", "ipv6"]
+    enabled: bool | None = None
+    action: FirewallAction | None = None
+
+    @classmethod
+    def from_rule(cls, rule: FirewallRuleOutput) -> "FirewallRuleOrderEntry":
+        """Build the ordering projection from a projected full rule."""
+        return cls(
+            position=rule.position,
+            name=rule.name,
+            ipFamily=rule.ipFamily,
+            enabled=rule.enabled,
+            action=rule.action,
+        )
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_members(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Drop every ``None`` member except ``position``, whose null carries meaning."""
+        data: dict[str, Any] = handler(self)
+        return {key: value for key, value in data.items() if key == "position" or value is not None}
+
+
+class ListFirewallRuleOrderOutput(ListFirewallRulesOutput):
+    """One page of firewall rules in the order projection (``view="order"``).
+
+    Same page envelope as :class:`ListFirewallRulesOutput` -- ``items``, ``pages`` and
+    ``wafRulesSkipped`` keep their shape and the error semantics are unchanged -- with the
+    items narrowed to :class:`FirewallRuleOrderEntry`. The tool publishes the full page as
+    its output schema because the entries are a strict subset of the full projection, so a
+    client that validates an entry against the published schema still succeeds.
+    """
+
+    items: list[FirewallRuleOrderEntry]  # type: ignore[assignment]
 
 
 class DeleteFirewallRuleOutput(MutationResultMixin, _WireModel):
