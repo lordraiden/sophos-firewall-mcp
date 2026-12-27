@@ -5,6 +5,46 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.2] - 2026-12-27
+
+**Patch release: an unanswered high-risk confirmation no longer hangs until the client call
+timeout (issue #104).** `SOPHOS_CONFIRMATION_TIMEOUT` (default 30 s) bounds the wait. On the
+legacy handshake the resolver stops waiting when the bound expires and fails closed with a
+sanitized tool error (`... not answered within Ns; nothing was changed`) instead of leaving the
+client to abort with a generic `TimeoutError`. On the modern protocol the same value is the
+lifetime of the sealed resume state, so a late answer is rejected before the handler runs.
+Dispatch and expiry are logged, a timeout leaves a `refused` audit record, and `auto` continues
+to bypass only clients that declared no form-mode elicitation — a capable client that asks the
+question and never answers is now refused when the bound expires. The tool surface is unchanged
+(113 tools); the default catalog moves by +228 bytes for the confirmation note.
+
+### Added
+
+- **`SOPHOS_CONFIRMATION_TIMEOUT` (`config.py`)**: a finite positive number of seconds, default
+  `30`. Rejected at startup when zero, negative, `nan` or `inf`; parsed and stripped like the
+  other numeric settings.
+- **Bounded confirmation wait (`tools/confirmations.py`)**: on the legacy handshake the resolver
+  awaits the standalone elicitation under `asyncio.wait_for` and, on expiry, records the call as
+  refused and raises `ToolError` naming the bound. The modern `InputRequiredResult` path is
+  unchanged on the wire; the server now seals its resume state with a `request_state_security=`
+  TTL equal to the configured bound.
+- **Confirmation observability**: an `INFO` log when a question is dispatched (tool, action,
+  target, protocol mode and bound), a `WARNING` with the same identity when it expires, and a
+  `WARNING` from the MRTR replay guard when a resume state is rejected as invalid or expired.
+
+### Changed
+
+- **Expiry fails closed in both modes.** `SOPHOS_CONFIRMATION_MODE=auto` still lets an
+  elicitation-incapable client proceed with the existing `WARNING` and `auto-bypassed`
+  disposition, but a capable client that was asked and did not answer is refused after the
+  timeout.
+- **Audit vocabulary**: a legacy timeout is recorded with `confirmation: "refused"` and
+  `outcome: "refused"`; legacy declines and cancels keep their `declined` / `cancelled`
+  dispositions now that the resolver owns the answer.
+- **Documentation**: README (configuration, mutation risk policy, audit records, known
+  limitations), `.env.example`, `docker-compose.yml` and `docs/CATALOG-SIZE.md` describe the new
+  setting and catalog measurement.
+
 ## [0.12.1] - 2026-12-18
 
 **Patch release: the publication verifies the pair it created, and a live run closes the one open

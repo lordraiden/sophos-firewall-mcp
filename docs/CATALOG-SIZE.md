@@ -139,12 +139,21 @@ or `nat_rule_get` when it needs it.
 | Default (unset setting) | 113 | 201,023 | 0 | 42,926 | 19,430 | 263,379 |
 | With `--output-schemas` | 113 | 201,023 | 272,178 | 42,926 | 21,238 | 537,365 |
 
+**0.12.2 — the confirmation timeout sentence.** `CONFIRMATION_NOTE` on the gated tool descriptions
+now names `SOPHOS_CONFIRMATION_TIMEOUT`, so descriptions grow 42,926 → 43,154 and both modes move
+by **+228 bytes**:
+
+| Surface | Tools | Input | Output | Descriptions | Envelope | Total wire line |
+|---|---:|---:|---:|---:|---:|---:|
+| Default (unset setting) | 113 | 201,023 | 0 | 43,154 | 19,430 | 263,607 |
+| With `--output-schemas` | 113 | 201,023 | 272,178 | 43,154 | 21,238 | 537,593 |
+
 **Output-schema cap.** `tests/test_catalog_size.py` bounds the output-schema slice separately
 because it is the largest component and the trim's main target. The bound moved from **260,000 to
 275,000 bytes** in 0.10.0 for the deliberate #93/#94/#98 additions; the measured output slice is
 **270,051 bytes** when published, leaving 4,949 bytes of headroom; the default publishes no output
 slice. The total budget stays at `MEASURED_CATALOG_BYTES = 493,965` with a 10% growth limit
-(543,361 bytes); the full-schema mode measures 537,365 and the default 263,379, both within it.
+(543,361 bytes); the full-schema mode measures 537,593 and the default 263,607, both within it.
 
 The before/after table above is the historical comparison measured on the commit that introduced the
 output-schema trim (0.8.0); the 0.9.1 catalog was 494,055 bytes after its +36-byte description
