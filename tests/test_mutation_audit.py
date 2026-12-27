@@ -76,8 +76,12 @@ TS_PATTERN = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$")
 
 
 def make_settings(
-    *, read_only: bool = False, confirmation_mode: ConfirmationMode = ConfirmationMode.REQUIRED
+    *,
+    read_only: bool = False,
+    confirmation_mode: ConfirmationMode = ConfirmationMode.REQUIRED,
+    confirmation_timeout: float | None = None,
 ) -> Settings:
+    extra = {} if confirmation_timeout is None else {"confirmation_timeout": confirmation_timeout}
     return Settings(
         host=HOST,
         port=4444,
@@ -86,13 +90,23 @@ def make_settings(
         timeout=5.0,
         read_only_mode=read_only,
         confirmation_mode=confirmation_mode,
+        **extra,
     )
 
 
 def make_server(
-    *, read_only: bool = False, confirmation_mode: ConfirmationMode = ConfirmationMode.REQUIRED
+    *,
+    read_only: bool = False,
+    confirmation_mode: ConfirmationMode = ConfirmationMode.REQUIRED,
+    confirmation_timeout: float | None = None,
 ) -> Any:
-    return create_server(make_settings(read_only=read_only, confirmation_mode=confirmation_mode))
+    return create_server(
+        make_settings(
+            read_only=read_only,
+            confirmation_mode=confirmation_mode,
+            confirmation_timeout=confirmation_timeout,
+        )
+    )
 
 
 @pytest.fixture
@@ -309,6 +323,37 @@ async def test_the_fail_closed_gate_is_recorded_before_the_handler(router: Any, 
     # The record names the tool: it is emitted by the resolver, which is named at
     # registration for exactly this case.
     assert record["tool"] == "firewall_rule_delete"
+    assert record["risk"] == "high"
+    assert record["confirmation"] == "refused"
+    assert record["outcome"] == "refused"
+    assert record["http_status"] is None
+
+
+async def test_an_unanswered_legacy_confirmation_timeout_is_recorded_as_refused(
+    router: Any, audit: Any
+) -> None:
+    """Issue #104: a confirmation that expires leaves an audit trail and sends nothing."""
+
+    async def _never_answers(context: Any, params: Any) -> Any:
+        await asyncio.sleep(60)
+        return types.ElicitResult(action="decline")
+
+    async with Client(
+        make_server(confirmation_timeout=0.05),
+        mode="legacy",
+        elicitation_callback=_never_answers,
+    ) as client:
+        result = await client.call_tool("firewall_rule_delete", DELETE_KEYS)
+
+    assert result.is_error is True
+    assert "not answered within 0.05s" in result.content[0].text
+    assert "nothing was changed" in result.content[0].text
+    assert router.calls == []
+    assert len(audit) == 1
+    record = audit[0]
+    _assert_documented_fields(record)
+    assert record["tool"] == "firewall_rule_delete"
+    assert record["target"] == "allow-lan-to-wan"
     assert record["risk"] == "high"
     assert record["confirmation"] == "refused"
     assert record["outcome"] == "refused"

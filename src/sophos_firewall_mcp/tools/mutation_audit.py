@@ -291,19 +291,32 @@ def _emit(
     logger.info(json.dumps(record, separators=(",", ":"), ensure_ascii=False))
 
 
-def record_refused(*, tool: str | None, request: Any) -> None:
+def record_refused(
+    *,
+    tool: str | None,
+    request: Any,
+    disposition: ConfirmationDisposition = ConfirmationDisposition.REFUSED,
+) -> None:
     """Record a gated call the resolver refused before the handler could run.
 
     Emitted by :func:`~sophos_firewall_mcp.tools.confirmations.high_risk_confirmation` when
-    it fails closed. No request was sent, so ``http_status`` is ``None`` by construction
-    rather than read from the context variable, and the duration is the gate decision, not
-    a handler body.
+    it fails closed, and when the legacy standalone elicitation resolves to a decline or
+    cancel in the resolver itself. No request was sent, so ``http_status`` is ``None`` by
+    construction rather than read from the context variable, and the duration is the gate
+    decision, not a handler body.
+
+    Args:
+        tool: The registered tool name, when the resolver is attached to one.
+        request: The validated request, for the sanitized target fields.
+        disposition: How the gate resolved. Defaults to ``refused``; a legacy decline or
+            cancel passes its own disposition so the record keeps the same vocabulary as
+            the modern path.
     """
     _emit(
         tool=tool,
         risk="high",
         request=request,
-        confirmation=ConfirmationDisposition.REFUSED,
+        confirmation=disposition,
         http_status=None,
         ambiguous=False,
         duration_ms=0.0,

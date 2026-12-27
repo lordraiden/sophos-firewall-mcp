@@ -42,6 +42,7 @@ security model.
 from __future__ import annotations
 
 import hashlib
+import logging
 import time
 from collections import OrderedDict
 from typing import Any
@@ -49,6 +50,8 @@ from typing import Any
 from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 from mcp.shared.exceptions import MCPError
 from mcp.types import INVALID_PARAMS
+
+logger = logging.getLogger(__name__)
 
 #: The SDK's default request-state TTL (``RequestStateSecurity.ephemeral``). A token older
 #: than this is rejected by the boundary anyway, so it no longer needs remembering.
@@ -141,7 +144,13 @@ async def mrtr_replay_guard(
     _consumed[digest] = now
     try:
         result = await call_next(ctx)
-    except MCPError:
+    except MCPError as exc:
+        if "Invalid or expired requestState" in str(exc):
+            logger.warning(
+                "confirmation requestState rejected for tool %r: expired, malformed or not "
+                "bound to this call; nothing was changed",
+                (ctx.params or {}).get("name"),
+            )
         _consumed.pop(digest, None)
         raise
     return result

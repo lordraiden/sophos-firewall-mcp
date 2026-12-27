@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from sophos_firewall_mcp import config as config_module
 from sophos_firewall_mcp.config import (
     API_PATH_PREFIX,
+    DEFAULT_CONFIRMATION_TIMEOUT,
     DEFAULT_INVOCATION_BURST,
     DEFAULT_INVOCATION_RATE_PER_MINUTE,
     DEFAULT_MAX_CONCURRENCY,
@@ -133,6 +134,7 @@ def test_settings_expose_only_the_documented_fields() -> None:
         "invocation_burst",
         "tool_domains",
         "confirmation_mode",
+        "confirmation_timeout",
         "publish_output_schemas",
     }
 
@@ -418,6 +420,37 @@ def test_invalid_confirmation_mode_is_rejected() -> None:
         Settings.from_env(env(SOPHOS_CONFIRMATION_MODE="sometimes"))
 
     assert "confirmation_mode" in str(info.value)
+
+
+def test_confirmation_timeout_defaults_to_thirty_seconds() -> None:
+    settings = Settings.from_env(env())
+
+    assert settings.confirmation_timeout == DEFAULT_CONFIRMATION_TIMEOUT == 30.0
+    assert Settings.model_fields["confirmation_timeout"].default == 30.0
+
+
+def test_confirmation_timeout_is_read_from_the_environment_and_stripped() -> None:
+    settings = Settings.from_env(env(SOPHOS_CONFIRMATION_TIMEOUT=" 12.5 "))
+
+    assert settings.confirmation_timeout == 12.5
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "nan", "inf", "sometimes"])
+def test_invalid_confirmation_timeout_is_rejected(raw: str) -> None:
+    with pytest.raises(ConfigurationError) as info:
+        Settings.from_env(env(SOPHOS_CONFIRMATION_TIMEOUT=raw))
+
+    assert "confirmation_timeout" in str(info.value)
+
+
+@pytest.mark.parametrize("value", [0.0, -5.0, float("inf"), float("nan")])
+def test_confirmation_timeout_rejects_bad_direct_values(value: float) -> None:
+    with pytest.raises(ValidationError):
+        Settings(
+            host="fw.example.com",
+            api_key=KEY,
+            confirmation_timeout=value,
+        )
 
 
 def test_missing_ca_bundle_is_rejected(tmp_path: Path) -> None:

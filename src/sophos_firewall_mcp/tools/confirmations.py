@@ -52,7 +52,9 @@ authorization controls.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import math
 from typing import Any, Awaitable, Callable
 
 from mcp.server.elicitation import (
@@ -66,7 +68,10 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.resolve import Elicit
 from pydantic import BaseModel, Field
 
-from sophos_firewall_mcp.config import ConfirmationMode
+from sophos_firewall_mcp.config import (
+    DEFAULT_CONFIRMATION_TIMEOUT,
+    ConfirmationMode,
+)
 from sophos_firewall_mcp.context import AppContext
 from sophos_firewall_mcp.models.common import ConfirmationDisposition
 from sophos_firewall_mcp.tools.mutation_audit import (
@@ -86,6 +91,10 @@ __all__ = [
 
 logger = logging.getLogger(__name__)
 
+#: First protocol revision whose ``tools/call`` returns the confirmation question in an
+#: ``InputRequiredResult`` instead of sending it as a standalone server-to-client request.
+_INPUT_REQUIRED_VERSION = (2026, 7, 28)
+
 #: The impact sentence every delete asks with: a delete removes stored configuration.
 IRREVERSIBLE_IMPACT = "This is irreversible and cannot be undone."
 
@@ -101,8 +110,9 @@ CONFIRMATION_NOTE = (
     "protocol the question is delivered as a multi-round-trip input-required result; on "
     "the legacy handshake it is a standalone elicitation request. The confirmation is "
     "single-use: replaying the same resume is rejected. A declined or cancelled "
-    "confirmation, or a client that cannot answer, aborts the call with a tool error and "
-    "nothing is deleted unless the deployment set SOPHOS_CONFIRMATION_MODE=auto."
+    "confirmation, a client that cannot answer, or an answer that arrives after "
+    "SOPHOS_CONFIRMATION_TIMEOUT aborts the call with a tool error and nothing is deleted "
+    "unless the deployment set SOPHOS_CONFIRMATION_MODE=auto."
 )
 
 
@@ -164,6 +174,46 @@ def _confirmation_mode(ctx: Context[AppContext]) -> ConfirmationMode:
     return mode if isinstance(mode, ConfirmationMode) else ConfirmationMode.REQUIRED
 
 
+def _confirmation_timeout(ctx: Context[AppContext]) -> float:
+    """The deployment's confirmation bound in seconds, or the documented default.
+
+    A stub context without a lifespan settings object gets
+    :data:`~sophos_firewall_mcp.config.DEFAULT_CONFIRMATION_TIMEOUT`; a malformed value can
+    never switch the bound off.
+    """
+    request_context = getattr(ctx, "request_context", None)
+    app_context = getattr(request_context, "lifespan_context", None)
+    settings = getattr(app_context, "settings", None)
+    value = getattr(settings, "confirmation_timeout", None)
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    ):
+        return float(value)
+    return DEFAULT_CONFIRMATION_TIMEOUT
+
+
+def _uses_input_required(ctx: Context[AppContext]) -> bool:
+    """Whether this request carries the question in an ``InputRequiredResult``.
+
+    A missing protocol version (a resolver called directly by a test, or a context with no
+    active request) keeps the marker path: the SDK turns the returned :class:`Elicit` into
+    the transport the connection negotiated. A real legacy request has a version below
+    ``2026-07-28`` and is answered by the server synchronously, so the resolver owns its
+    timeout.
+    """
+    version = getattr(ctx, "protocol_version", None)
+    if not isinstance(version, str) or not version:
+        return True
+    try:
+        current = tuple(int(part) for part in version.replace("-", ".").split("."))
+    except ValueError:
+        return True
+    return current >= _INPUT_REQUIRED_VERSION
+
+
 def _confirmation_message(action: str, target: str, impact: str) -> str:
     """The question one gated change asks: what happens, to what, and why it matters."""
     return f"Confirm: {action} {target}. {impact}"
@@ -195,11 +245,13 @@ def high_risk_confirmation(
 
     The SDK runs the resolver before the handler body. On the modern ``2026-07-28``
     protocol the returned :class:`~mcp.server.mcpserver.resolve.Elicit` marker becomes an
-    ``InputRequiredResult`` round trip; on the legacy handshake it becomes a standalone
-    elicitation request. The handler body therefore never runs until the client has
-    answered. A client that cannot answer fails closed with a ``ToolError`` under the
-    default ``required`` mode; ``SOPHOS_CONFIRMATION_MODE=auto`` lets it proceed without the
-    question while a capable client is still asked.
+    ``InputRequiredResult`` round trip; on the legacy handshake the resolver sends the
+    standalone elicitation itself under ``SOPHOS_CONFIRMATION_TIMEOUT``. The handler body
+    therefore never runs until the client has answered, and an unanswered question expires
+    after that bound with nothing changed. A client that cannot answer fails closed with a
+    ``ToolError`` under the default ``required`` mode; ``SOPHOS_CONFIRMATION_MODE=auto``
+    lets it proceed without the question while a capable client is still asked — and a
+    capable client that never answers still fails closed when the bound expires.
 
     Args:
         action: What is about to happen, phrased as a verb and object, e.g.
@@ -223,6 +275,7 @@ def high_risk_confirmation(
     async def resolve(
         request: Any, ctx: Context[AppContext]
     ) -> Elicit[DestructiveConfirmation] | DestructiveConfirmation:
+        tool_name = getattr(resolve, "__mcp_tool_name__", None)
         if when is not None and not when(request):
             # Nothing to ask: the effect is not immediate, so the normal-risk path applies.
             # The SDK accepts a plain return value and wraps it as an accepted outcome.
@@ -238,7 +291,7 @@ def high_risk_confirmation(
                     "confirmation auto-bypassed: SOPHOS_CONFIRMATION_MODE=auto and the client "
                     "declared no form-mode elicitation, so tool %r ran the high-risk action "
                     "%r on target %r without asking",
-                    getattr(resolve, "__mcp_tool_name__", None),
+                    tool_name,
                     action,
                     target(request),
                 )
@@ -246,17 +299,78 @@ def high_risk_confirmation(
                 return DestructiveConfirmation(confirm=True)
             # Fail closed: nothing is sent, and the refusal is recorded before the handler
             # (which would have emitted the record) can run.
-            record_refused(tool=getattr(resolve, "__mcp_tool_name__", None), request=request)
+            record_refused(tool=tool_name, request=request)
             raise ToolError(
                 f"{action} requires confirmation, but the client did not declare form-mode "
                 "elicitation support and SOPHOS_CONFIRMATION_MODE is not 'auto'; nothing was "
                 "changed"
             )
         detail = impact(request) if callable(impact) else impact
-        return Elicit(
-            message=_confirmation_message(action, target(request), detail),
-            schema=DestructiveConfirmation,
+        message = _confirmation_message(action, target(request), detail)
+        timeout = _confirmation_timeout(ctx)
+        if _uses_input_required(ctx):
+            # On a resume round the SDK restores the recorded answer after this resolver
+            # returns the marker, so only the first round actually dispatches the question.
+            if getattr(ctx, "request_state", None) is None:
+                logger.info(
+                    "confirmation dispatched: tool=%r action=%r target=%r mode=mrtr timeout=%gs",
+                    tool_name,
+                    action,
+                    target(request),
+                    timeout,
+                )
+            return Elicit(
+                message=message,
+                schema=DestructiveConfirmation,
+            )
+
+        # Legacy handshake: the SDK would await ``ctx.elicit`` without a bound, so the
+        # resolver owns the wait. The handler still receives an accepted outcome, and
+        # require_confirmation remains the single check on the answer.
+        logger.info(
+            "confirmation dispatched: tool=%r action=%r target=%r mode=legacy timeout=%gs",
+            tool_name,
+            action,
+            target(request),
+            timeout,
         )
+        try:
+            outcome = await asyncio.wait_for(
+                ctx.elicit(message, DestructiveConfirmation),
+                timeout=timeout,
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "confirmation expired: tool=%r action=%r target=%r was not answered within %gs; "
+                "the high-risk change was not sent",
+                tool_name,
+                action,
+                target(request),
+                timeout,
+            )
+            record_refused(tool=tool_name, request=request)
+            raise ToolError(
+                f"{action} requires confirmation, but it was not answered within "
+                f"{timeout:g}s; nothing was changed"
+            ) from None
+        if isinstance(outcome, AcceptedElicitation):
+            return DestructiveConfirmation(confirm=outcome.data.confirm is True)
+        if isinstance(outcome, DeclinedElicitation):
+            record_refused(
+                tool=tool_name,
+                request=request,
+                disposition=ConfirmationDisposition.DECLINED,
+            )
+            raise ToolError(f"{action} was declined by the user; nothing was changed")
+        if isinstance(outcome, CancelledElicitation):
+            record_refused(
+                tool=tool_name,
+                request=request,
+                disposition=ConfirmationDisposition.CANCELLED,
+            )
+            raise ToolError(f"{action} was cancelled by the user; nothing was changed")
+        record_refused(tool=tool_name, request=request)
+        raise ToolError(f"{action} was not confirmed; nothing was changed")
 
     setattr(resolve, "__mcp_risk__", Risk.HIGH.value)
     return resolve

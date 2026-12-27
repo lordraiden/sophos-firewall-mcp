@@ -17,15 +17,22 @@ It is not the Sophos Central Firewall Management API: the only backend is
 `https://<SOPHOS_HOST>:<SOPHOS_PORT>/api/firewall-config/v1` on the appliance itself, authenticated with a
 Bearer API key.
 
-> **0.12.1 is the current release.** It hardens the 0.12.0 publication with what a live run showed.
+> **0.12.2 is the current release.** It bounds an unanswered high-risk confirmation
+> (`SOPHOS_CONFIRMATION_TIMEOUT`, default `30` s, issue #104): on the legacy handshake a question
+> that is not answered fails closed with a sanitized tool error instead of hanging until the
+> client's call timeout, and on the modern protocol the sealed resume state expires at the same
+> bound. Dispatch and expiry are logged, a timeout leaves a `refused` audit record, and `auto`
+> still bypasses only clients that declared no elicitation — a capable client that never answers
+> is refused. The default catalog is 113 tools / 263,607 bytes (+228 bytes for the confirmation
+> note). **0.12.1** hardened the 0.12.0 publication with what a live run showed.
 > The appliance **does** store `translatedService`, and an explicit `null` removes it again, so the
 > port-translation path is no longer contract-only; `publish_wan_service` now **reads the created
 > pair back** and reports every member the appliance coerced, dropped or defaulted as a warning
 > instead of a silent success. Two live suites join the repository: a read-surface conformance
 > sweep that validates every live answer against its published output schema (98 calls, no drift)
 > and a guarded disposable write probe (`SOPHOS_LIVE_WRITE=1`) that creates, verifies and deletes
-> its own objects, plus `scripts/live_concurrency_probe.py`. The default catalog is unchanged at
-> 113 tools / 263,379 bytes. **0.12.0** published an inbound service on one WAN interface in one
+> its own objects, plus `scripts/live_concurrency_probe.py`. Its default catalog was 113 tools /
+> 263,379 bytes. **0.12.0** published an inbound service on one WAN interface in one
 > call. `publish_wan_service` creates both rules the publication needs — the DNAT rule and the
 > accepting firewall rule whose destination is the WAN interface object (`#PortN`) and whose
 > destination zone is the internal one — after validating that the interface, the published service
@@ -36,7 +43,7 @@ Bearer API key.
 > rejects the `linkedFirewallRule`-without-translation shape that silently created an inert all-ANY
 > rule and validates the objects a NAT create references before writing; and stops
 > `audit_firewall_rules` from flagging the unlinked DNAT rules a publication legitimately creates.
-> The default catalog is 113 tools / 263,379 bytes (about 66k tokens). **0.11.0** stopped publishing
+> The default catalog is 113 tools / 263,607 bytes (about 66k tokens). **0.11.0** stopped publishing
 > each tool's `outputSchema` in `tools/list` by default. The schemas were **270 KB of the 526 KB catalog**, and the server still validates every
 > result against its output model and returns `structuredContent`; only the model-facing schema is
 > hidden. The default catalog drops from **526,432 to 254,434 bytes** (about **64k tokens** instead
@@ -64,7 +71,8 @@ Bearer API key.
 > Sophos wire names); 0.5.0 unified every published *input* parameter on snake_case; 0.4.0 was the
 > breaking, REST-only migration: the XML transport, the XML credentials, the raw XML tool, the
 > semantic router and FastEmbed are gone, with no compatibility mode. See
-> [`CHANGELOG.md`](CHANGELOG.md), the [0.12.1 release notes](docs/release/RELEASE-0.12.1.md), the
+> [`CHANGELOG.md`](CHANGELOG.md), the [0.12.2 release notes](docs/release/RELEASE-0.12.2.md), the
+> [0.12.1 release notes](docs/release/RELEASE-0.12.1.md), the
 > [0.12.0 release notes](docs/release/RELEASE-0.12.0.md), the
 > [0.11.0 release notes](docs/release/RELEASE-0.11.0.md), the
 > [0.10.1 release notes](docs/release/RELEASE-0.10.1.md), the
@@ -351,9 +359,16 @@ confirmed change twice. The default `SOPHOS_CONFIRMATION_MODE=required` enforces
 fail-closed guarantee; `auto` is the compatibility mode for a host whose MCP client implements no
 elicitation (a capable client is still asked, an incapable one proceeds without the question). That
 mode is a per-deployment opt-in because it deliberately drops the guarantee for that client; the
-tool keeps its high-risk classification. The gate is a human approval step, **not** an authorization
-boundary: the Sophos administrator profile, the API allowlist and the host-side policy
-remain the effective controls.
+tool keeps its high-risk classification. An unanswered question is bounded by
+`SOPHOS_CONFIRMATION_TIMEOUT` (default `30` s): on the legacy handshake the resolver stops waiting
+after that bound and fails closed with a sanitized tool error (`… not answered within Ns; nothing
+was changed`); on the modern protocol the same value is the lifetime of the sealed resume state, so
+a late answer is rejected before the handler runs. Expiry fails closed in both modes: `auto` only
+bypasses a client that declared no form-mode elicitation, never a capable client that asked and did
+not answer. Each question is logged when it is dispatched and when it expires, and the legacy
+timeout also leaves a `refused` audit record. The gate is a human approval step, **not** an
+authorization boundary: the Sophos administrator profile, the API allowlist and the host-side
+policy remain the effective controls.
 
 Every gated result reports how the gate was resolved in `confirmation` (`accepted`, `auto-bypassed` or
 `not-required`), an `auto` bypass also logs one `WARNING`, and every mutation leaves a redacted audit
@@ -505,24 +520,25 @@ fall back to the `content` text block otherwise; never parse both.
 
 ## Context cost
 
-`tools/list` returns all **113 default tools in a single response**: **263,379 bytes** on the wire
+`tools/list` returns all **113 default tools in a single response**: **263,607 bytes** on the wire
 (the raw JSON-RPC response line over STDIO, including the trailing newline) — roughly
 **66k tokens** at ~4 bytes per token. The four-way split is:
 
 | Component | Bytes | Share |
 |---|---:|---:|
-| Input schemas | 201,023 | 76.4% |
+| Input schemas | 201,023 | 76.3% |
 | Output schemas | 0 | 0.0% |
-| Descriptions | 42,926 | 16.3% |
+| Descriptions | 43,154 | 16.4% |
 | Envelope (names, titles, annotations, JSON-RPC wrapper) | 19,430 | 7.4% |
 
 **`outputSchema` is opt-in as of 0.11.0.** The default omits the published output schema, which is
-**273,986 bytes smaller** than the same commit with schemas published (537,228 bytes) and the same
+**273,986 bytes smaller** than the same commit with schemas published (537,593 bytes) and the same
 113 tools, arguments and results: the server still validates every return value against its output
 model and returns `structuredContent`. Set `SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true` to publish the
-trimmed schemas again; that mode measures **537,365 bytes** (input 201,023 / output 272,178 /
-descriptions 42,926 / envelope 21,238). Measured over 0.11.0, the default catalog grew from 254,434
-to 263,379 bytes (+8,945, +3.5%): one tool, its description and its input schema.
+trimmed schemas again; that mode measures **537,593 bytes** (input 201,023 / output 272,178 /
+descriptions 43,154 / envelope 21,238). Measured over 0.11.0, the default catalog grew from 254,434
+to 263,607 bytes (+9,173, +3.6%): one tool, its description and its input schema, plus the
+confirmation-note sentence.
 
 The 0.8.0 catalog trim (still applied when schemas are published) removed **133,883
 bytes (−21.3%)** from the pre-trim baseline measured with the same script (627,848
@@ -582,7 +598,7 @@ flat arguments removed a further 32,247 bytes — on top of the earlier trim tha
 
 ## Configuration
 
-The server reads exactly these fourteen environment variables. There are no XML-era settings.
+The server reads exactly these fifteen environment variables. There are no XML-era settings.
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
@@ -598,6 +614,7 @@ The server reads exactly these fourteen environment variables. There are no XML-
 | `SOPHOS_INVOCATION_BURST` | no | `10` | Burst capacity of the invocation-rate limiter (1–1000). Excess calls fail fast with an actionable `isError` result. |
 | `SOPHOS_READ_ONLY_MODE` | no | `false` | When `true`, mutation tools are not registered at all. The application default is `false`; the shipped `.env.example` and `docker-compose.yml` default to `true`. |
 | `SOPHOS_CONFIRMATION_MODE` | no | `required` | How a high-risk mutation handles a client that cannot answer a form-mode confirmation: `required` fails closed, `auto` lets that client proceed unconfirmed while capable clients are still asked. `auto` is a deliberate compatibility opt-out; see [Mutation risk policy](#mutation-risk-policy). |
+| `SOPHOS_CONFIRMATION_TIMEOUT` | no | `30` | Bound in seconds on an unanswered high-risk confirmation (finite, greater than 0). On the legacy handshake the server waits this long for the elicitation answer and then fails closed with a sanitized tool error; on the modern protocol the same value is the lifetime of the sealed resume state, so a late answer is rejected. Expiry fails closed under both `required` and `auto`; see [Mutation risk policy](#mutation-risk-policy). |
 | `SOPHOS_TOOL_DOMAINS` | no | unset (all six default domains) | Comma-separated allowlist of the domains to publish: the six default identifiers `firewall`, `nat`, `objects`, `users`, `network`, `audit`, plus the opt-in read-only `management`. Unset publishes the complete 113-tool default surface; `management` is published only when named. See [Domain selection](#domain-selection). |
 | `SOPHOS_PUBLISH_OUTPUT_SCHEMAS` | no | `false` | When `true`, publish each tool's trimmed `outputSchema` in `tools/list` (526,277 bytes instead of 254,434). It is off by default because the schemas are the largest catalog component; the server still validates results and returns `structuredContent` either way. See [Context cost](#context-cost). |
 
@@ -929,10 +946,11 @@ write a record.
 
 `confirmation` tells the gate's story. `accepted` means a client was asked and answered; `declined`,
 `cancelled` and `refused` mean the call aborted with no request sent (`refused` also covers an `accept`
-without `confirm`, and the fail-closed path when the client declared no form-mode `elicitation`
-capability); `auto-bypassed` means `SOPHOS_CONFIRMATION_MODE=auto` let a high-risk change through for a
-client that cannot answer; `not-required` means the change was not immediately effective (the
-argument-conditional gates) or the mutation is `normal`.
+without `confirm`, the fail-closed path when the client declared no form-mode `elicitation`
+capability, and a confirmation that expired unanswered at `SOPHOS_CONFIRMATION_TIMEOUT`); `auto-bypassed`
+means `SOPHOS_CONFIRMATION_MODE=auto` let a high-risk change through for a client that cannot answer;
+`not-required` means the change was not immediately effective (the argument-conditional gates) or the
+mutation is `normal`.
 
 Two rules keep the log safe to ship:
 
@@ -1091,6 +1109,10 @@ policy, including the threat model and residual risk, is in
   and target, the gated result carries `confirmation: "auto-bypassed"`, and the audit record
   carries it too — but the client was not asked. Human approval must come from the surrounding
   workflow; leave the default `required` when the client can answer or no other approval exists.
+  `auto` does not rescue a capable client that never answers: the question expires after
+  `SOPHOS_CONFIRMATION_TIMEOUT` (default `30` s) and the call fails closed. A legacy client's
+  MCP call timeout must therefore exceed that bound (and the human response time) for the server's
+  sanitized error to arrive before the client aborts the call.
 - **Pagination is one page per call.** The server never fetches every page automatically; request the
   next page explicitly. `pageSize` is validated to `1..100`.
 - **Excluded by design:** bulk delete, administrator CRUD, user groups, all VPN mutations, WAF, IPS, and
