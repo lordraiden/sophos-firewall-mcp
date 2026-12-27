@@ -62,6 +62,15 @@ DEFAULT_PORT = 4444
 #: Default read/write/connect timeout in seconds.
 DEFAULT_TIMEOUT = 30.0
 
+#: Default bound, in seconds, on waiting for a human to answer a high-risk confirmation.
+#:
+#: On the legacy handshake the server waits synchronously for the elicitation answer and fails
+#: closed when this bound expires. On the modern protocol the pending question is returned to
+#: the client immediately, and this same bound is the lifetime of the sealed resume state: a
+#: late answer is rejected before the handler runs. Thirty seconds leaves room under the
+#: common 60-second MCP client call timeout for the sanitized server error to arrive first.
+DEFAULT_CONFIRMATION_TIMEOUT = 30.0
+
 #: Default number of HTTP requests the shared client keeps in flight at once.
 #:
 #: This is a **concurrency** bound, not an invocation-rate limit: it caps how many requests overlap,
@@ -169,6 +178,7 @@ _ENV_INVOCATION_RATE_PER_MINUTE = "SOPHOS_INVOCATION_RATE_PER_MINUTE"
 _ENV_INVOCATION_BURST = "SOPHOS_INVOCATION_BURST"
 _ENV_TOOL_DOMAINS = "SOPHOS_TOOL_DOMAINS"
 _ENV_CONFIRMATION_MODE = "SOPHOS_CONFIRMATION_MODE"
+_ENV_CONFIRMATION_TIMEOUT = "SOPHOS_CONFIRMATION_TIMEOUT"
 _ENV_PUBLISH_OUTPUT_SCHEMAS = "SOPHOS_PUBLISH_OUTPUT_SCHEMAS"
 
 
@@ -373,6 +383,9 @@ class Settings(BaseModel):
     invocation_burst: int = Field(default=DEFAULT_INVOCATION_BURST)
     tool_domains: tuple[str, ...] | None = None
     confirmation_mode: ConfirmationMode = Field(default=ConfirmationMode.REQUIRED)
+    #: Bound on an unanswered high-risk confirmation, in seconds; see
+    #: :data:`DEFAULT_CONFIRMATION_TIMEOUT`. Also the lifetime of a pending MRTR resume state.
+    confirmation_timeout: float = Field(default=DEFAULT_CONFIRMATION_TIMEOUT)
     #: Publish each tool's ``outputSchema`` in ``tools/list``. It is off by default because
     #: the schemas are 270 KB of the catalog (~51%) and the server still validates results
     #: against the output model and returns ``structuredContent``; a schema-aware client can
@@ -414,6 +427,15 @@ class Settings(BaseModel):
     def _check_timeout(cls, value: float) -> float:
         if not math.isfinite(value) or value <= 0:
             raise ValueError("timeout must be a finite number of seconds greater than 0")
+        return value
+
+    @field_validator("confirmation_timeout")
+    @classmethod
+    def _check_confirmation_timeout(cls, value: float) -> float:
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(
+                "confirmation_timeout must be a finite number of seconds greater than 0"
+            )
         return value
 
     @field_validator("max_concurrency")
@@ -565,6 +587,9 @@ class Settings(BaseModel):
         confirmation_mode = _optional(source, _ENV_CONFIRMATION_MODE)
         if confirmation_mode is not None:
             values["confirmation_mode"] = confirmation_mode
+        confirmation_timeout = _optional(source, _ENV_CONFIRMATION_TIMEOUT)
+        if confirmation_timeout is not None:
+            values["confirmation_timeout"] = confirmation_timeout
         publish_output_schemas = _optional(source, _ENV_PUBLISH_OUTPUT_SCHEMAS)
         if publish_output_schemas is not None:
             values["publish_output_schemas"] = publish_output_schemas

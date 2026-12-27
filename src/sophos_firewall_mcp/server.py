@@ -92,7 +92,7 @@ verify_local_mcp()
 from mcp.server import CacheHint  # noqa: E402
 from mcp.server.caching import CacheableMethod  # noqa: E402
 from mcp.server.context import CallNext, HandlerResult, ServerRequestContext  # noqa: E402
-from mcp.server.mcpserver import MCPServer  # noqa: E402
+from mcp.server.mcpserver import MCPServer, RequestStateSecurity  # noqa: E402
 from mcp.shared.exceptions import MCPError  # noqa: E402
 from mcp.types import INTERNAL_ERROR, INVALID_PARAMS  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
@@ -576,6 +576,10 @@ def create_server(
         lifespan=lifespan,
         subscriptions=False,
         cache_hints=_CATALOG_CACHE_HINTS,
+        # A pending confirmation's resume state lives exactly as long as the configured
+        # confirmation bound, so a late answer expires with the same deadline as an
+        # unanswered legacy elicitation instead of the SDK's 600-second default.
+        request_state_security=RequestStateSecurity.ephemeral(ttl=settings.confirmation_timeout),
         middleware=[_request_error_middleware],
     )
     # The SDK appends its RequestStateBoundary before the user middleware, so a middleware

@@ -18,7 +18,7 @@ from typing import Any
 
 import yaml
 
-from sophos_firewall_mcp.config import DEFAULT_MAX_CONCURRENCY
+from sophos_firewall_mcp.config import DEFAULT_CONFIRMATION_TIMEOUT, DEFAULT_MAX_CONCURRENCY
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE_PATH = ROOT / "docker-compose.yml"
@@ -118,6 +118,13 @@ def test_compose_passes_max_concurrency_with_application_default() -> None:
 
 def test_env_example_max_concurrency_matches_application_default() -> None:
     assert env_example()["SOPHOS_MAX_CONCURRENCY"] == str(DEFAULT_MAX_CONCURRENCY)
+
+
+def test_compose_passes_confirmation_timeout_with_application_default() -> None:
+    value = environment()["SOPHOS_CONFIRMATION_TIMEOUT"]
+
+    assert float(interpolation_default(value)) == DEFAULT_CONFIRMATION_TIMEOUT
+    assert value == "${SOPHOS_CONFIRMATION_TIMEOUT:-30}"
 
 
 # -- Secret handling ---------------------------------------------------------

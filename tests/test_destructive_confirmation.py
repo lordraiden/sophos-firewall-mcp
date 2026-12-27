@@ -30,6 +30,7 @@ Two layers are covered:
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from typing import Any
 
@@ -54,7 +55,7 @@ from mcp.types import (
 )
 from pydantic import BaseModel
 
-from sophos_firewall_mcp.config import Settings
+from sophos_firewall_mcp.config import ConfirmationMode, Settings
 from sophos_firewall_mcp import mrtr
 from sophos_firewall_mcp.mrtr import consumed_state_count, reset_consumed_states
 from sophos_firewall_mcp.server import create_server
@@ -95,7 +96,12 @@ class _Request(BaseModel):
     name: str
 
 
-def make_settings() -> Settings:
+def make_settings(
+    *,
+    confirmation_mode: ConfirmationMode = ConfirmationMode.REQUIRED,
+    confirmation_timeout: float | None = None,
+) -> Settings:
+    extra = {} if confirmation_timeout is None else {"confirmation_timeout": confirmation_timeout}
     return Settings(
         host=HOST,
         port=4444,
@@ -107,11 +113,22 @@ def make_settings() -> Settings:
         # high burst keeps the limiter out of the way of the forged-state flood.
         invocation_rate_per_minute=6000,
         invocation_burst=1000,
+        confirmation_mode=confirmation_mode,
+        **extra,
     )
 
 
-def make_server() -> Any:
-    return create_server(make_settings())
+def make_server(
+    *,
+    confirmation_mode: ConfirmationMode = ConfirmationMode.REQUIRED,
+    confirmation_timeout: float | None = None,
+) -> Any:
+    return create_server(
+        make_settings(
+            confirmation_mode=confirmation_mode,
+            confirmation_timeout=confirmation_timeout,
+        )
+    )
 
 
 @pytest.fixture
@@ -269,6 +286,16 @@ def _elicitation_callback(
     return callback
 
 
+def _unresponsive_callback() -> Any:
+    """A capable client that displays the question and never answers it."""
+
+    async def callback(context: Any, params: types.ElicitRequestParams) -> types.ElicitResult:
+        await asyncio.sleep(60)
+        return types.ElicitResult(action="decline")
+
+    return callback
+
+
 def _mock_delete(router: Any, name: str) -> Any:
     """Mock the HTTP the tool would perform once the confirmation is accepted."""
     if name == "network_interface_delete_vlan":
@@ -325,6 +352,52 @@ async def test_a_legacy_accepted_confirmation_performs_the_delete(router: Any, n
 
 
 @pytest.mark.parametrize("name", sorted(GATED))
+async def test_a_legacy_unanswered_confirmation_expires_without_a_request(
+    router: Any, name: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Issue #104: an unanswered legacy question fails closed after the configured bound."""
+    caplog.set_level(logging.INFO, logger="sophos_firewall_mcp.tools.confirmations")
+    async with Client(
+        make_server(confirmation_timeout=0.05),
+        mode="legacy",
+        elicitation_callback=_unresponsive_callback(),
+    ) as client:
+        started = time.monotonic()
+        result = await client.call_tool(name, GATED[name])
+        elapsed = time.monotonic() - started
+
+    assert result.is_error is True
+    assert "not answered within 0.05s" in result.content[0].text
+    assert "nothing was changed" in result.content[0].text
+    assert router.calls == []
+    assert elapsed < 5
+    assert "confirmation dispatched" in caplog.text
+    assert "mode=legacy" in caplog.text
+    assert "confirmation expired" in caplog.text
+    assert name in caplog.text
+
+
+async def test_an_auto_client_that_capably_does_not_answer_still_fails_closed(
+    router: Any,
+) -> None:
+    """``auto`` only bypasses unable clients; silence from a capable client is a refusal."""
+    async with Client(
+        make_server(
+            confirmation_mode=ConfirmationMode.AUTO,
+            confirmation_timeout=0.05,
+        ),
+        mode="legacy",
+        elicitation_callback=_unresponsive_callback(),
+    ) as client:
+        result = await client.call_tool("firewall_rule_delete", GATED["firewall_rule_delete"])
+
+    assert result.is_error is True
+    assert "not answered within" in result.content[0].text
+    assert "nothing was changed" in result.content[0].text
+    assert router.calls == []
+
+
+@pytest.mark.parametrize("name", sorted(GATED))
 async def test_a_legacy_transport_without_a_back_channel_fails_closed(
     router: Any, name: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -367,6 +440,56 @@ async def test_a_modern_transport_asks_for_confirmation_and_resumes(router: Any,
     assert "irreversible" in seen[0]
     assert route.call_count == 1
     assert route.calls.last.request.method == "DELETE"
+
+
+@pytest.mark.parametrize("name", sorted(GATED))
+async def test_the_modern_resume_state_expires_at_the_configured_timeout(
+    router: Any, name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A late answer is rejected once the configured confirmation bound has passed."""
+    async with Client(
+        make_server(confirmation_timeout=5.0),
+        elicitation_callback=_elicitation_callback("accept", confirm=True),
+    ) as client:
+        first = await client.session.call_tool(name, GATED[name], allow_input_required=True)
+        assert isinstance(first, types.InputRequiredResult)
+
+        class _SkewedTime:
+            @staticmethod
+            def time() -> float:
+                # Past the configured 5-second bound, well inside the SDK's 600-second default.
+                return time.time() + 6.0
+
+        monkeypatch.setattr("mcp.server.request_state.time", _SkewedTime)
+
+        with pytest.raises(MCPError) as rejected:
+            await client.session.call_tool(
+                name,
+                GATED[name],
+                allow_input_required=True,
+                input_responses={},
+                request_state=first.request_state,
+            )
+
+    assert rejected.value.code == types.INVALID_PARAMS
+    assert router.calls == []
+
+
+async def test_a_modern_confirmation_logs_dispatch(
+    router: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    _mock_delete(router, "firewall_rule_delete")
+    caplog.set_level(logging.INFO, logger="sophos_firewall_mcp.tools.confirmations")
+    async with Client(
+        make_server(),
+        elicitation_callback=_elicitation_callback("accept", confirm=True),
+    ) as client:
+        result = await client.call_tool("firewall_rule_delete", GATED["firewall_rule_delete"])
+
+    assert result.is_error is False, result.content[0].text
+    assert "confirmation dispatched" in caplog.text
+    assert "mode=mrtr" in caplog.text
+    assert "firewall_rule_delete" in caplog.text
 
 
 @pytest.mark.parametrize("name", sorted(GATED))
