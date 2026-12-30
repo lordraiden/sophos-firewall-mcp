@@ -39,7 +39,10 @@ sanitized, actionable message.
 Update is a PATCH with JSON Merge Patch semantics and ``application/json`` (the API
 declares no exception for these operations): the body is serialized with
 ``exclude_unset=True`` so omitted properties keep their persisted value and an explicit
-``null`` removes a property.
+``null`` removes a property. The update tool stays ``Risk.HIGH``, but its confirmation
+gate is argument-conditional: a PATCH whose explicitly supplied fields are only ``name``
+and/or ``description`` changes only documentation and asks nothing, while any other field
+(including a mixed metadata/functional PATCH) still asks.
 """
 
 from __future__ import annotations
@@ -121,6 +124,7 @@ from sophos_firewall_mcp.tools import (
     Risk,
     ToolKind,
     high_risk_confirmation,
+    is_metadata_only_update,
     register_tool,
     require_confirmation,
     tool_error,
@@ -154,10 +158,14 @@ _CONFIRM_NAT_RULE_CREATE = high_risk_confirmation(
     ),
 )
 
+#: A NAT-rule PATCH that explicitly supplies only documentation fields changes no matching,
+#: enablement or translation, so it asks nothing; any other field, including a mixed PATCH,
+#: still asks.
 _CONFIRM_NAT_RULE_UPDATE = high_risk_confirmation(
     "update the NAT rule",
     lambda request: _nat_rule_target(request, request.id_or_name),
     "The change applies to active NAT matching immediately.",
+    when=lambda request: not is_metadata_only_update(request),
 )
 
 _CONFIRM_NAT_RULE_MOVE = high_risk_confirmation(

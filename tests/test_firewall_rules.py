@@ -820,6 +820,57 @@ async def test_update_does_not_send_the_identifier_in_the_body(router: Any) -> N
     assert "idOrName" not in body_of(route)
 
 
+@pytest.mark.parametrize(
+    ("family", "target", "item", "payload"),
+    [
+        ("ipv4", "allow-lan-to-wan", IPV4_ITEM, ipv4_rule(description="updated")),
+        ("ipv6", "allow-lan-to-wan-v6", IPV6_ITEM, ipv6_rule(description="updated")),
+    ],
+)
+async def test_update_metadata_only_does_not_elicit_confirmation(
+    router: Any, family: str, target: str, item: str, payload: dict[str, Any]
+) -> None:
+    """#107: a documentation-only PATCH runs even for a client that cannot elicit."""
+    route = router.patch(item).mock(return_value=httpx.Response(200, json=payload))
+
+    async with Client(make_server()) as client:
+        result = await client.call_tool(
+            "firewall_rule_update",
+            {"ip_family": family, "id_or_name": target, "description": "updated"},
+        )
+
+    assert result.is_error is False, result.content[0].text
+    assert body_of(route) == {"description": "updated"}
+    assert result.structured_content["confirmation"] == "not-required"
+
+
+@pytest.mark.parametrize(
+    ("family", "target"),
+    [
+        ("ipv4", "allow-lan-to-wan"),
+        ("ipv6", "allow-lan-to-wan-v6"),
+    ],
+)
+async def test_update_mixed_metadata_and_functional_still_requires_confirmation(
+    router: Any, family: str, target: str
+) -> None:
+    """#107: adding any functional field to a metadata PATCH restores the gate."""
+    async with Client(make_server()) as client:
+        result = await client.call_tool(
+            "firewall_rule_update",
+            {
+                "ip_family": family,
+                "id_or_name": target,
+                "name": "renamed",
+                "enabled": True,
+            },
+        )
+
+    assert result.is_error is True
+    assert "requires confirmation" in result.content[0].text
+    assert router.calls == []
+
+
 # -- Delete ----------------------------------------------------------------------------
 
 

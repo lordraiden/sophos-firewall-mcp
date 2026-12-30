@@ -391,12 +391,13 @@ the handler body can send any REST request.
   service or MAC object is not referenced by any rule yet, and the appliance refuses a
   delete while a rule, NAT rule or group still references the object, so an unreferenced
   delete cannot alter traffic.
-- **`high` (25 tools)** requires the client to confirm. High risk covers changes that can
-  directly alter active firewall/NAT policy, disrupt connectivity or management access,
-  change access in a security-relevant way, or terminate a live session:
-  - *Static (21):* `firewall_rule_update`, `firewall_rule_delete`, `firewall_rule_move`,
-    `firewall_rule_set_enabled`, `nat_rule_create`, `nat_rule_update`, `nat_rule_delete`,
-    `nat_rule_move`, `network_interface_create_vlan`, `network_interface_update_vlan`,
+- **`high` (25 tools)** declares a confirmation gate that fails closed whenever it asks.
+  High risk covers changes that can directly alter active firewall/NAT policy, disrupt
+  connectivity or management access, change access in a security-relevant way, or terminate
+  a live session:
+  - *Static (19):* `firewall_rule_delete`, `firewall_rule_move`,
+    `firewall_rule_set_enabled`, `nat_rule_create`, `nat_rule_delete`, `nat_rule_move`,
+    `network_interface_create_vlan`, `network_interface_update_vlan`,
     `network_interface_delete_vlan`, `network_user_update`, `network_user_delete`,
     `live_user_disconnect`, `address_update`, `address_update_fqdn`,
     `address_group_update`, `address_group_update_fqdn`, `mac_address_update`,
@@ -405,19 +406,29 @@ the handler body can send any REST request.
     evaluation order, or patching the rule base changes matching immediately; a new VLAN
     interface joins its zone and, with an address, can become reachable; a NAT rule is
     created enabled unless the caller disables it.
-  - *Argument-conditional (4):* `firewall_rule_create` and `firewall_rule_clone` ask only
+  - *Argument-conditional (6):* `firewall_rule_create` and `firewall_rule_clone` ask only
     when `enabled=true`; `network_user_create` asks only when `policies` or `vpn_access` is
-    set. The predicate depends only on the validated request and is re-evaluated on every
-    multi-round-trip round, so the same arguments always reach the same decision. The
-    predicate is request-level by design: a new user placed in a group that existing rules
-    already authenticate can become subject to those rules without a question, so create
-    accounts with a least-privilege group and review group-based policy separately.
+    set; `publish_wan_service` asks only when `apply=true` and `enabled=true`;
+    `firewall_rule_update` and `nat_rule_update` remain `high`-risk tools, but a PATCH
+    whose explicitly supplied fields are only `name` and/or `description` changes
+    documentation and nothing else, so it runs without elicitation and is recorded as
+    `not-required` in the audit log (including a description removal via explicit `null`).
+    The decision reads the validated model's `model_fields_set`, not the rule's current or
+    final state; a mixed PATCH containing metadata plus any other field still asks, an
+    empty PATCH is not metadata-only, and both tools keep their `high` classification and
+    destructive annotation. The predicate depends only on the validated request and is
+    re-evaluated on every multi-round-trip round, so the same arguments always reach the
+    same decision. The predicate is request-level by design: a new user placed in a group
+    that existing rules already authenticate can become subject to those rules without a
+    question, so create accounts with a least-privilege group and review group-based policy
+    separately.
 
-The question is delivered on both protocol eras without emulating a server-initiated
-request the negotiated protocol no longer supports: an `InputRequiredResult` round trip on
-the modern (`2026-07-28`) protocol and a standalone elicitation on the legacy handshake. It
-fails closed: no form-mode `elicitation` capability, a transport without a back channel, a
-decline, a cancel, or an `accept` without `confirm` aborts the call before any REST request.
+When the gate asks, the question is delivered on both protocol eras without emulating a
+server-initiated request the negotiated protocol no longer supports: an
+`InputRequiredResult` round trip on the modern (`2026-07-28`) protocol and a standalone
+elicitation on the legacy handshake. It fails closed: no form-mode `elicitation`
+capability, a transport without a back channel, a decline, a cancel, or an `accept` without
+`confirm` aborts the call before any REST request.
 The resume state the SDK seals is bound to the tool, the canonical arguments, the
 authenticated principal and a TTL, and it is single-use, so a retry cannot execute the
 confirmed change twice. The default `SOPHOS_CONFIRMATION_MODE=required` enforces the
@@ -436,8 +447,9 @@ authorization boundary: the Sophos administrator profile, the API allowlist and 
 policy remain the effective controls.
 
 Every gated result reports how the gate was resolved in `confirmation` (`accepted`, `auto-bypassed` or
-`not-required`), an `auto` bypass also logs one `WARNING`, and every mutation leaves a redacted audit
-record on `stderr`: see [Mutation audit log](#mutation-audit-log).
+`not-required`; a metadata-only firewall/NAT update reports `not-required` and its audit record still
+carries `risk: "high"`), an `auto` bypass also logs one `WARNING`, and every mutation leaves a redacted
+audit record on `stderr`: see [Mutation audit log](#mutation-audit-log).
 
 ## Calling the tools
 
@@ -1019,8 +1031,10 @@ write a record.
 without `confirm`, the fail-closed path when the client declared no form-mode `elicitation`
 capability, and a confirmation that expired unanswered at `SOPHOS_CONFIRMATION_TIMEOUT`); `auto-bypassed`
 means `SOPHOS_CONFIRMATION_MODE=auto` let a high-risk change through for a client that cannot answer;
-`not-required` means the change was not immediately effective (the argument-conditional gates) or the
-mutation is `normal`.
+`not-required` means no question was needed: an argument-conditional gate decided the change is not
+immediately effective (including a `firewall_rule_update` or `nat_rule_update` PATCH whose explicitly
+supplied fields are only `name` and/or `description`, whose `risk` is still `high`) or the mutation is
+`normal`.
 
 Two rules keep the log safe to ship:
 
@@ -1035,7 +1049,8 @@ Two rules keep the log safe to ship:
 tool, the action and the target, and the gated tool's result carries `confirmation: "auto-bypassed"`
 (the field is published on every gated mutation result; it is absent from reads and from `normal`
 mutations, whose JSON is unchanged). An argument-conditional gate that decided not to ask reports
-`confirmation: "not-required"`. Audit both:
+`confirmation: "not-required"` (including a metadata-only firewall/NAT rule PATCH, whose audit record
+still carries `risk: "high"`). Audit both:
 
 ```bash
 # Every high-risk change that ran without a human answering (0.10.0+).
@@ -1105,16 +1120,20 @@ policy, including the threat model and residual risk, is in
   merged tool takes a required `ip_family` (`ipv4` or `ipv6`). The
   [migration table](docs/architecture/sophos-rest-api-redesign/MIGRATION-0.7.md) maps every removed
   name to its replacement and the `ip_family` value that reproduces the old behaviour.
-- **Every `high`-risk mutation requires a client confirmation.** The 24 tools listed in
-  [Mutation risk policy](#mutation-risk-policy) ask the client to confirm and change nothing unless it
-  accepts, including when the arguments make a conditional create or clone immediately effective. On
-  the modern (`2026-07-28`) protocol the question is an `InputRequiredResult` round trip; on the legacy
-  handshake it is a standalone elicitation. Under the default `SOPHOS_CONFIRMATION_MODE=required`, a
-  client that declares no form-mode `elicitation` capability, or a transport that cannot carry the
-  question, gets a tool error and nothing is changed. This is a deliberate precondition, not an
-  additive affordance: a non-interactive client cannot perform any of these mutations when their
-  arguments make the change effective (the three conditional creates only ask in that case), unless
-  the deployment opts into `SOPHOS_CONFIRMATION_MODE=auto`.
+- **Every `high`-risk mutation requires a client confirmation when its change is effective.** The 25
+  tools listed in [Mutation risk policy](#mutation-risk-policy) ask the client to confirm and change
+  nothing unless it accepts, with argument-conditional gates: `firewall_rule_create` and
+  `firewall_rule_clone` ask only when `enabled=true`, `network_user_create` only when `policies` or
+  `vpn_access` is set, `publish_wan_service` only when `apply=true` and `enabled=true`, and
+  `firewall_rule_update`/`nat_rule_update` only when the validated PATCH explicitly supplies a field
+  other than `name`/`description` (a metadata-only PATCH runs without a question and is recorded as
+  `not-required`). On the modern (`2026-07-28`) protocol the question is an `InputRequiredResult`
+  round trip; on the legacy handshake it is a standalone elicitation. Under the default
+  `SOPHOS_CONFIRMATION_MODE=required`, a client that declares no form-mode `elicitation` capability,
+  or a transport that cannot carry the question, gets a tool error and nothing is changed. This is a
+  deliberate precondition, not an additive affordance: a non-interactive client cannot perform any of
+  these mutations when their arguments make the change effective (the conditional gates only ask in
+  that case), unless the deployment opts into `SOPHOS_CONFIRMATION_MODE=auto`.
 - **Input parameter naming is uniform as of 0.5.0.** Every published input property, at every depth,
   is snake_case (`page_size`, `name_contains`, `id_or_name`, `rule_type`, `reference_item`, …). The JSON
   body sent to the appliance is unchanged: each field keeps its Sophos wire alias. This was a breaking

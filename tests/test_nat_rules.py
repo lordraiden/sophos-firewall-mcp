@@ -610,6 +610,46 @@ async def test_update_ipv6_sends_a_partial_body(router: Any):
     }
 
 
+async def test_update_metadata_only_does_not_elicit_confirmation(router: Any):
+    """#107: a description-only removal runs even for a client that cannot elicit."""
+    route = router.patch(f"{IPV4_URL}/outbound-masq").mock(
+        return_value=httpx.Response(200, json={**IPV4_RULE, "description": None})
+    )
+
+    async with Client(make_server()) as client:
+        result = await client.call_tool(
+            "nat_rule_update",
+            {"ip_family": "ipv4", "id_or_name": "outbound-masq", "description": None},
+        )
+
+    assert result.is_error is False, result.content[0].text
+    assert json.loads(route.calls.last.request.content) == {"description": None}
+    assert result.structured_content["confirmation"] == "not-required"
+
+
+@pytest.mark.parametrize("family", ["ipv4", "ipv6"])
+async def test_update_mixed_metadata_and_functional_still_requires_confirmation(
+    router: Any, family: str
+):
+    """#107: adding any functional field to a metadata PATCH restores the gate."""
+    target = "outbound-masq" if family == "ipv4" else "outbound-masq-v6"
+
+    async with Client(make_server()) as client:
+        result = await client.call_tool(
+            "nat_rule_update",
+            {
+                "ip_family": family,
+                "id_or_name": target,
+                "name": "renamed",
+                "enabled": False,
+            },
+        )
+
+    assert result.is_error is True
+    assert "requires confirmation" in result.content[0].text
+    assert router.calls == []
+
+
 # -- Delete ----------------------------------------------------------------------------
 
 

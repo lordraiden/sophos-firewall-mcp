@@ -310,7 +310,8 @@ class ConfirmationDisposition(str, Enum):
 
     NOT_REQUIRED = "not-required"
     """No question was needed: an argument-conditional gate decided the change is not
-    immediately effective, or the mutation is classified ``normal``."""
+    immediately effective (including a firewall/NAT rule PATCH supplying only ``name``
+    and/or ``description``), or the mutation is classified ``normal``."""
 
     REFUSED = "refused"
     """The gate failed closed: no usable client answer, or an ``accept`` without

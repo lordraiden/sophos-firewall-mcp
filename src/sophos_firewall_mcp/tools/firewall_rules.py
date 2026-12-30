@@ -69,10 +69,12 @@ explicit client confirmation before the appliance is touched
 (:func:`sophos_firewall_mcp.tools.high_risk_confirmation`): update, delete, move,
 set_enabled and, only when ``enabled=true`` makes the rule immediately effective, create
 and clone. A rule created or cloned disabled is ``Risk.NORMAL`` and asks nothing. The
-question is delivered as an ``InputRequiredResult`` round trip on the modern
-(``2026-07-28``) protocol and as a standalone elicitation on the legacy handshake; a
-declined, cancelled or unanswerable confirmation aborts the call before any HTTP request
-is made.
+update gate is argument-conditional: a PATCH whose explicitly supplied fields are only
+``name`` and/or ``description`` changes only documentation and asks nothing, while any
+other field (including a mixed metadata/functional PATCH) still asks. The question is
+delivered as an ``InputRequiredResult`` round trip on the modern (``2026-07-28``) protocol
+and as a standalone elicitation on the legacy handshake; a declined, cancelled or
+unanswerable confirmation aborts the call before any HTTP request is made.
 """
 
 from __future__ import annotations
@@ -120,6 +122,7 @@ from sophos_firewall_mcp.tools import (
     Risk,
     ToolKind,
     high_risk_confirmation,
+    is_metadata_only_update,
     register_tool,
     require_confirmation,
     tool_error,
@@ -152,10 +155,14 @@ _CONFIRM_FIREWALL_RULE_CREATE = high_risk_confirmation(
     when=lambda request: request.enabled,
 )
 
+#: A rule PATCH that explicitly supplies only documentation fields changes no matching,
+#: enablement, order or security posture, so it asks nothing; any other field, including a
+#: mixed PATCH, still asks.
 _CONFIRM_FIREWALL_RULE_UPDATE = high_risk_confirmation(
     "update the firewall rule",
     lambda request: _firewall_rule_target(request, request.id_or_name),
     "The change applies to the active rule base immediately.",
+    when=lambda request: not is_metadata_only_update(request),
 )
 
 _CONFIRM_FIREWALL_RULE_MOVE = high_risk_confirmation(

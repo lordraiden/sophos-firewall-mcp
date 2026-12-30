@@ -25,6 +25,7 @@ from sophos_firewall_mcp.tools.confirmations import (
     DestructiveConfirmation,
     destructive_confirmation,
     high_risk_confirmation,
+    is_metadata_only_update,
     require_confirmation,
 )
 from sophos_firewall_mcp.tools.errors import tool_error
@@ -75,6 +76,7 @@ __all__ = [
     "ToolKind",
     "destructive_confirmation",
     "high_risk_confirmation",
+    "is_metadata_only_update",
     "register_tool",
     "register_management_tools",
     "registered_read_only_tool_names",

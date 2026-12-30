@@ -26,11 +26,16 @@ from mcp.server.elicitation import ElicitationResult
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.resolve import Elicit, Resolve
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from sophos_firewall_mcp.config import ConfirmationMode, Settings
 from sophos_firewall_mcp.context import AppContext
-from sophos_firewall_mcp.models.firewall import SetFirewallRuleEnabledInput
+from sophos_firewall_mcp.models.firewall import (
+    SetFirewallRuleEnabledInput,
+    UpdateFirewallRuleIpv4Input,
+    UpdateFirewallRuleIpv6Input,
+)
+from sophos_firewall_mcp.models.nat import NatRuleUpdateIpv4Input, NatRuleUpdateIpv6Input
 from sophos_firewall_mcp.server import create_server
 from sophos_firewall_mcp.tools import (
     ADDITIVE_ANNOTATIONS,
@@ -39,6 +44,7 @@ from sophos_firewall_mcp.tools import (
     Risk,
     ToolKind,
     high_risk_confirmation,
+    is_metadata_only_update,
     register_tool,
     registered_tool_risks,
     _registered_tool,
@@ -48,8 +54,9 @@ from sophos_firewall_mcp.tools.firewall_rules import (
     _CONFIRM_FIREWALL_RULE_CLONE,
     _CONFIRM_FIREWALL_RULE_CREATE,
     _CONFIRM_FIREWALL_RULE_SET_ENABLED,
+    _CONFIRM_FIREWALL_RULE_UPDATE,
 )
-from sophos_firewall_mcp.tools.nat_rules import _CONFIRM_NAT_RULE_CREATE
+from sophos_firewall_mcp.tools.nat_rules import _CONFIRM_NAT_RULE_CREATE, _CONFIRM_NAT_RULE_UPDATE
 from sophos_firewall_mcp.tools.users_auth import _CONFIRM_NETWORK_USER_CREATE
 
 HOST = "192.0.2.10"
@@ -456,6 +463,210 @@ async def test_the_real_nat_create_question_matches_the_enabled_flag() -> None:
     assert "created enabled" in marker.message
 
 
+# -- Metadata-only firewall/NAT rule updates (issue #107) ------------------------------
+
+#: The documentation-only PATCH bodies. Explicit ``description: null`` is a supplied
+#: removal, so it is metadata-only too.
+_METADATA_ONLY_PATCHES: list[dict[str, Any]] = [
+    {"name": "renamed"},
+    {"description": "documented"},
+    {"name": "renamed", "description": "documented"},
+    {"description": None},
+]
+
+#: Firewall PATCH fields that affect behaviour; a mixed body adds metadata to one.
+_FIREWALL_FUNCTIONAL_PATCHES: list[dict[str, Any]] = [
+    {"enabled": True},
+    {"action": "drop"},
+    {"services_or_groups": {"any": True}},
+    {"name": "renamed", "enabled": True},
+    {"description": "documented", "action": "drop"},
+    {"description": None, "log_traffic": True},
+]
+
+#: NAT PATCH fields that affect behaviour; a mixed body adds metadata to one.
+_NAT_FUNCTIONAL_PATCHES: list[dict[str, Any]] = [
+    {"enabled": False},
+    {"translated_source": {"masq": True}},
+    {"original_services_or_groups": {"any": True}},
+    {"name": "renamed", "enabled": False},
+    {"description": "documented", "translated_source": {"masq": True}},
+    {"description": None, "original_source_networks": {"any": True}},
+]
+
+
+def _update_models() -> list[tuple[Any, str]]:
+    """The four update models with their family value, in both tools."""
+    return [
+        (UpdateFirewallRuleIpv4Input, "ipv4"),
+        (UpdateFirewallRuleIpv6Input, "ipv6"),
+        (NatRuleUpdateIpv4Input, "ipv4"),
+        (NatRuleUpdateIpv6Input, "ipv6"),
+    ]
+
+
+@pytest.mark.parametrize("patch", _METADATA_ONLY_PATCHES)
+def test_metadata_only_update_predicate_accepts_only_documentation_fields(
+    patch: dict[str, Any],
+) -> None:
+    for model, family in _update_models():
+        request = model.model_validate({"ip_family": family, "id_or_name": "rule-a", **patch})
+        assert is_metadata_only_update(request) is True, model.__name__
+
+
+def test_metadata_only_update_predicate_reads_explicitly_supplied_field_names() -> None:
+    """Aliases and explicit nulls are judged by field name and supplied set, not values."""
+    request = UpdateFirewallRuleIpv4Input.model_validate(
+        {"ip_family": "ipv4", "idOrName": "rule-a", "description": None}
+    )
+
+    assert request.model_fields_set == {"ip_family", "id_or_name", "description"}
+    assert is_metadata_only_update(request) is True
+
+
+def test_metadata_only_update_predicate_rejects_an_empty_patch() -> None:
+    """A patch with no supplied change is not metadata-only; the adapter rejects it."""
+    request = UpdateFirewallRuleIpv4Input(ip_family="ipv4", idOrName="rule-a")
+
+    assert is_metadata_only_update(request) is False
+
+
+def test_a_null_name_is_rejected_before_the_metadata_only_predicate() -> None:
+    """``name`` cannot be removed, so it never reaches the gate as metadata."""
+    for model, family in _update_models():
+        with pytest.raises(ValidationError, match="cannot be null"):
+            model.model_validate({"ip_family": family, "id_or_name": "rule-a", "name": None})
+
+
+def test_metadata_only_update_predicate_fails_safe_without_a_supplied_fields_set() -> None:
+    assert is_metadata_only_update(SimpleNamespace(id_or_name="rule-a", name="renamed")) is False
+
+
+@pytest.mark.parametrize("patch", _FIREWALL_FUNCTIONAL_PATCHES)
+def test_firewall_update_predicate_rejects_any_functional_field(
+    patch: dict[str, Any],
+) -> None:
+    for model in (UpdateFirewallRuleIpv4Input, UpdateFirewallRuleIpv6Input):
+        request = model.model_validate(
+            {
+                "ip_family": "ipv4" if model is UpdateFirewallRuleIpv4Input else "ipv6",
+                "id_or_name": "rule-a",
+                **patch,
+            }
+        )
+        assert is_metadata_only_update(request) is False, (model.__name__, patch)
+
+
+@pytest.mark.parametrize("patch", _NAT_FUNCTIONAL_PATCHES)
+def test_nat_update_predicate_rejects_any_functional_field(patch: dict[str, Any]) -> None:
+    for model in (NatRuleUpdateIpv4Input, NatRuleUpdateIpv6Input):
+        request = model.model_validate(
+            {
+                "ip_family": "ipv4" if model is NatRuleUpdateIpv4Input else "ipv6",
+                "id_or_name": "rule-a",
+                **patch,
+            }
+        )
+        assert is_metadata_only_update(request) is False, (model.__name__, patch)
+
+
+@pytest.mark.parametrize("patch", _METADATA_ONLY_PATCHES)
+async def test_real_update_gates_skip_metadata_only_patches(patch: dict[str, Any]) -> None:
+    for model, family in (
+        (UpdateFirewallRuleIpv4Input, "ipv4"),
+        (UpdateFirewallRuleIpv6Input, "ipv6"),
+        (NatRuleUpdateIpv4Input, "ipv4"),
+        (NatRuleUpdateIpv6Input, "ipv6"),
+    ):
+        request = model.model_validate({"ip_family": family, "id_or_name": "rule-a", **patch})
+        gate = (
+            _CONFIRM_FIREWALL_RULE_UPDATE
+            if model in (UpdateFirewallRuleIpv4Input, UpdateFirewallRuleIpv6Input)
+            else _CONFIRM_NAT_RULE_UPDATE
+        )
+        outcome = await gate(request, _capable_context())
+        assert isinstance(outcome, DestructiveConfirmation), model.__name__
+        assert outcome.confirm is True
+
+
+async def test_real_update_gates_skip_the_question_even_without_elicitation() -> None:
+    """Metadata-only is decided before the capability check, like the conditional creates."""
+    firewall = UpdateFirewallRuleIpv4Input.model_validate(
+        {"ip_family": "ipv4", "id_or_name": "rule-a", "description": "documented"}
+    )
+    nat = NatRuleUpdateIpv6Input.model_validate(
+        {"ip_family": "ipv6", "id_or_name": "rule-a", "name": "renamed"}
+    )
+
+    for gate, request in (
+        (_CONFIRM_FIREWALL_RULE_UPDATE, firewall),
+        (_CONFIRM_NAT_RULE_UPDATE, nat),
+    ):
+        outcome = await gate(request, _StubContext(None))
+        assert isinstance(outcome, DestructiveConfirmation)
+        assert outcome.confirm is True
+
+
+@pytest.mark.parametrize("patch", _FIREWALL_FUNCTIONAL_PATCHES)
+async def test_real_firewall_update_gate_still_asks_for_functional_or_mixed_patch(
+    patch: dict[str, Any],
+) -> None:
+    request = UpdateFirewallRuleIpv4Input.model_validate(
+        {"ip_family": "ipv4", "id_or_name": "rule-a", **patch}
+    )
+
+    marker = await _CONFIRM_FIREWALL_RULE_UPDATE(request, _capable_context())
+
+    assert isinstance(marker, Elicit)
+    assert "update the firewall rule" in marker.message
+    assert "'rule-a'" in marker.message
+    assert "active rule base immediately" in marker.message
+
+
+@pytest.mark.parametrize("patch", _NAT_FUNCTIONAL_PATCHES)
+async def test_real_nat_update_gate_still_asks_for_functional_or_mixed_patch(
+    patch: dict[str, Any],
+) -> None:
+    request = NatRuleUpdateIpv4Input.model_validate(
+        {"ip_family": "ipv4", "id_or_name": "rule-a", **patch}
+    )
+
+    marker = await _CONFIRM_NAT_RULE_UPDATE(request, _capable_context())
+
+    assert isinstance(marker, Elicit)
+    assert "update the NAT rule" in marker.message
+    assert "'rule-a'" in marker.message
+    assert "active NAT matching immediately" in marker.message
+
+
+async def test_real_update_gates_fail_closed_for_a_functional_patch_without_elicitation() -> None:
+    firewall = UpdateFirewallRuleIpv4Input.model_validate(
+        {"ip_family": "ipv4", "id_or_name": "rule-a", "name": "renamed", "enabled": True}
+    )
+    nat = NatRuleUpdateIpv4Input.model_validate(
+        {"ip_family": "ipv4", "id_or_name": "rule-a", "description": "documented", "enabled": False}
+    )
+
+    for gate, request in (
+        (_CONFIRM_FIREWALL_RULE_UPDATE, firewall),
+        (_CONFIRM_NAT_RULE_UPDATE, nat),
+    ):
+        with pytest.raises(ToolError, match="requires confirmation"):
+            await gate(request, _StubContext(None))
+
+
+async def test_metadata_only_updates_keep_the_high_risk_classification_and_annotations() -> None:
+    tools = {tool.name: tool for tool in await make_server().list_tools()}
+
+    for name in ("firewall_rule_update", "nat_rule_update"):
+        assert EXPECTED_RISK[name] is Risk.HIGH
+        annotations = tools[name].annotations.model_dump(by_alias=True, exclude_none=True)
+        assert annotations["readOnlyHint"] is False
+        assert annotations["destructiveHint"] is True
+        assert annotations["idempotentHint"] is True
+        assert annotations["openWorldHint"] is False
+
+
 def _capable_context() -> _StubContext:
     return _StubContext(_capabilities())
 
@@ -594,12 +805,37 @@ async def test_a_modern_declined_firewall_rule_update_sends_no_request(router: A
     ) as client:
         result = await client.call_tool(
             "firewall_rule_update",
-            {"ip_family": "ipv4", "id_or_name": "rule-a", "description": "changed"},
+            {"ip_family": "ipv4", "id_or_name": "rule-a", "enabled": True},
         )
 
     assert result.is_error is True
     assert "declined" in result.content[0].text
     assert router.calls == []
+
+
+async def test_a_modern_metadata_only_firewall_rule_update_never_asks(router: Any) -> None:
+    """#107: documentation-only PATCHes do not reach the question on the modern path."""
+    route = router.patch(f"{BASE}/firewall/rules/ipv4/rule-a").mock(
+        return_value=httpx.Response(
+            200, json={"name": "rule-a", "description": "changed", "ruleType": "firewall"}
+        )
+    )
+    asked: list[str] = []
+
+    async with Client(
+        make_server(),
+        mode="2026-07-28",
+        elicitation_callback=_elicitation_callback("decline", seen=asked),
+    ) as client:
+        result = await client.call_tool(
+            "firewall_rule_update",
+            {"ip_family": "ipv4", "id_or_name": "rule-a", "description": "changed"},
+        )
+
+    assert result.is_error is False, result.content[0].text
+    assert asked == []
+    assert route.call_count == 1
+    assert result.structured_content["confirmation"] == "not-required"
 
 
 # -- End to end: the conditional mechanism over the real protocol ---------------------
