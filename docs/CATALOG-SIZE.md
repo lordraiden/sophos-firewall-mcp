@@ -215,6 +215,30 @@ The all-seven-domain selection measures 128 tools / 297,084 bytes by default and
 with output schemas (291,284 output); management-only is unchanged at 14 tools / 12,119 bytes
 (29,132 with output schemas).
 
+**Issue #110 — opt-in WAF inventory.** The new read-only `waf` domain adds 11 tools over
+WAF/web-server/authentication/web-settings operations and two composite WAF-rule tools over the
+existing IPv4 firewall-rule operations. It is opt-in, so the default catalog is unchanged:
+**114 tools / 285,068 bytes** by default and **561,387 bytes** with output schemas. The
+management-only selection is also unchanged (14 tools / 12,119 bytes; 29,132 with schemas).
+Measured on the implementation commit:
+
+| Surface | Tools | Input | Output | Descriptions | Envelope | Total wire line |
+|---|---:|---:|---:|---:|---:|---:|
+| Default (unset setting) | 114 | 219,453 | 0 | 45,975 | 19,640 | 285,068 |
+| Default with `--output-schemas` | 114 | 219,453 | 274,495 | 45,975 | 21,464 | 561,387 |
+| `waf` only | 11 | 6,169 | 0 | 4,985 | 1,891 | 13,045 |
+| `waf` only, `--output-schemas` | 11 | 6,169 | 22,435 | 4,985 | 2,067 | 35,656 |
+| `management,waf` only | 25 | 10,598 | 0 | 10,354 | 4,109 | 25,061 |
+| `management,waf` only, `--output-schemas` | 25 | 10,598 | 39,224 | 10,354 | 4,509 | 64,685 |
+| All eight domains | 139 | 230,051 | 0 | 56,329 | 23,646 | 310,026 |
+| All eight domains, `--output-schemas` | 139 | 230,051 | 313,719 | 56,329 | 25,870 | 625,969 |
+
+Reproduce with `scripts/measure_catalog.py --domains waf`,
+`scripts/measure_catalog.py --domains management,waf` and
+`scripts/measure_catalog.py --domains firewall,nat,objects,users,network,audit,management,waf`
+(add `--output-schemas` for the second mode). The WAF domain is snapshot-verified only: no live
+appliance run was available for this issue.
+
 The before/after table above is the historical comparison measured on the commit that introduced the
 output-schema trim (0.8.0); the 0.9.1 catalog was 494,055 bytes after its +36-byte description
 change.
@@ -297,7 +321,9 @@ The catalog is static for the process lifetime, so a client should:
    only inspects.
 4. Use `SOPHOS_TOOL_DOMAINS` to publish only the domains the deployment needs.
    `SOPHOS_TOOL_DOMAINS=management` publishes the 14 read-only management tools (12,119 bytes
-   by default, 29,132 with output schemas); `SOPHOS_TOOL_DOMAINS=firewall,nat` publishes 16
-   tools and 118,158 bytes by default (174,182 with output schemas).
+   by default, 29,132 with output schemas); `SOPHOS_TOOL_DOMAINS=waf` publishes the 11 read-only
+   WAF inventory tools (13,045 bytes by default, 35,656 with output schemas);
+   `SOPHOS_TOOL_DOMAINS=firewall,nat` publishes 16 tools and 118,158 bytes by default (174,182
+   with output schemas).
 5. Read `sophos://conventions` and the analysis prompts instead of loading the whole
    catalog when the client only needs the calling convention or a workflow.

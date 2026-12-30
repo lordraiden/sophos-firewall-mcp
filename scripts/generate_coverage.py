@@ -182,6 +182,13 @@ DOMAIN_RULES: tuple[DomainRule, ...] = (
         lambda path: False,
     ),
     DomainRule(
+        "waf",
+        "WAF",
+        "path starts with `/waf/` or is exactly `/authentication/web-settings`; evaluated "
+        "before `admin_system` and `other`",
+        lambda path: path.startswith("/waf/") or path == "/authentication/web-settings",
+    ),
+    DomainRule(
         "admin_system",
         "Administration and system",
         "path starts with `/administration/`, `/notification/` or `/system/`",
@@ -279,11 +286,11 @@ class Curated:
         self.opt_in_domains: tuple[str, ...] = _string_list(
             data.get("opt_in_domains"), "opt_in_domains"
         )
-        self.opt_in_tool_map: Mapping[str, str] = _string_mapping(
+        self.opt_in_tool_map: Mapping[str, Mapping[str, str]] = _nested_string_mapping(
             data.get("opt_in_tool_map"), "opt_in_tool_map"
         )
-        self.opt_in_tool_notes: Mapping[str, str] = _string_mapping(
-            data.get("opt_in_tool_notes") or {}, "opt_in_tool_notes"
+        self.opt_in_tool_notes: Mapping[str, Mapping[str, str]] = _nested_string_mapping(
+            data.get("opt_in_tool_notes"), "opt_in_tool_notes"
         )
         self.exclusion_rules: Sequence[Mapping[str, Any]] = _mapping_sequence(
             data.get("exclusion_rules"), "exclusion_rules"
@@ -329,6 +336,17 @@ def _string_mapping(value: Any, name: str) -> Mapping[str, str]:
         if not isinstance(key, str) or not isinstance(item, str) or not item:
             raise SpecError(f"curated key {name!r} must map non-empty strings to strings")
     return mapping
+
+
+def _nested_string_mapping(value: Any, name: str) -> Mapping[str, Mapping[str, str]]:
+    """Return a ``{domain: {key: string}}`` mapping, validating every level."""
+    mapping = _mapping(value, name)
+    nested: dict[str, Mapping[str, str]] = {}
+    for domain, inner in mapping.items():
+        if not isinstance(domain, str) or not domain:
+            raise SpecError(f"curated key {name!r} must map domain names to mappings")
+        nested[domain] = _string_mapping(inner, f"{name}.{domain}")
+    return nested
 
 
 def _string_list(value: Any, name: str) -> tuple[str, ...]:
@@ -796,35 +814,70 @@ def load_curated(path: Path) -> Curated:
         raise SpecError("composite_tools contains duplicate tool names")
     if set(composite_names) & set(tool_names):
         raise SpecError("a composite tool name collides with a tool_map name")
-    # The opt-in domain is covered (it has real tools) but is not part of the default
-    # surface, so it is recorded beside the default map instead of inside it. One flat
-    # operationId -> tool mapping is enough while exactly one opt-in domain exists; a second
-    # one needs a nested mapping, and the explicit error below is the reminder.
+    # Opt-in domains are covered (they have real tools) but are not part of the default
+    # surface, so they are recorded beside the default map instead of inside it. The
+    # operationId -> tool mapping is nested per opt-in domain, so every domain's tools and
+    # notes stay separate and a second opt-in domain needs no schema change.
     if not curated.opt_in_domains:
         raise SpecError("opt_in_domains must name at least one domain")
-    if len(curated.opt_in_domains) != 1:
+    expected_domains = set(curated.opt_in_domains)
+    if set(curated.opt_in_tool_map) != expected_domains:
         raise SpecError(
-            "opt_in_domains currently supports exactly one opt-in domain; a second one needs "
-            "a per-domain operation mapping"
+            "opt_in_tool_map must have exactly one mapping per opt_in_domains entry; "
+            f"missing={sorted(expected_domains - set(curated.opt_in_tool_map))} "
+            f"extra={sorted(set(curated.opt_in_tool_map) - expected_domains)}"
         )
-    if not curated.opt_in_tool_map:
-        raise SpecError("opt_in_tool_map must not be empty")
-    opt_in_names = list(curated.opt_in_tool_map.values())
-    for name in opt_in_names:
-        if not TOOL_NAME_RE.match(name):
-            raise SpecError(f"opt_in_tool_map has an invalid MCP tool name: {name!r}")
-    burned = set(curated.opt_in_tool_map) & set(curated.tool_map)
+    if set(curated.opt_in_tool_notes) != expected_domains:
+        raise SpecError(
+            "opt_in_tool_notes must have exactly one mapping per opt_in_domains entry; "
+            f"missing={sorted(expected_domains - set(curated.opt_in_tool_notes))} "
+            f"extra={sorted(set(curated.opt_in_tool_notes) - expected_domains)}"
+        )
+    all_opt_in_operations: dict[str, str] = {}
+    opt_in_names: list[str] = []
+    for domain in curated.opt_in_domains:
+        domain_map = curated.opt_in_tool_map[domain]
+        if not domain_map:
+            raise SpecError(f"opt_in_tool_map.{domain} must not be empty")
+        for operation_id, tool_name in domain_map.items():
+            if operation_id in all_opt_in_operations:
+                raise SpecError(
+                    f"operation {operation_id} is mapped in more than one opt-in domain: "
+                    f"{all_opt_in_operations[operation_id]} and {domain}"
+                )
+            all_opt_in_operations[operation_id] = domain
+            if not TOOL_NAME_RE.match(tool_name):
+                raise SpecError(
+                    f"opt_in_tool_map.{domain} has an invalid MCP tool name: {tool_name!r}"
+                )
+            opt_in_names.append(tool_name)
+        domain_names = set(domain_map.values())
+        notes = curated.opt_in_tool_notes[domain]
+        missing_notes = sorted(domain_names - set(notes))
+        extra_notes = sorted(set(notes) - domain_names)
+        if missing_notes or extra_notes:
+            raise SpecError(
+                f"opt_in_tool_notes.{domain} mismatch: missing={missing_notes} "
+                f"extra={extra_notes}"
+            )
+    burned = set(all_opt_in_operations) & set(curated.tool_map)
     if burned:
         raise SpecError(
             f"operations mapped both to a default tool and an opt-in tool: {sorted(burned)}"
         )
+    opt_in_domains_by_tool: dict[str, str] = {}
+    for domain in curated.opt_in_domains:
+        for tool_name in set(curated.opt_in_tool_map[domain].values()):
+            previous = opt_in_domains_by_tool.get(tool_name)
+            if previous is not None and previous != domain:
+                raise SpecError(
+                    f"opt-in tool {tool_name!r} is declared in more than one opt-in "
+                    f"domain: {previous} and {domain}"
+                )
+            opt_in_domains_by_tool[tool_name] = domain
     collisions = set(opt_in_names) & (set(tool_names) | set(composite_names))
     if collisions:
         raise SpecError(f"opt-in tool name collides with a default tool: {sorted(collisions)}")
-    missing_notes = sorted(set(opt_in_names) - set(curated.opt_in_tool_notes))
-    extra_notes = sorted(set(curated.opt_in_tool_notes) - set(opt_in_names))
-    if missing_notes or extra_notes:
-        raise SpecError(f"opt_in_tool_notes mismatch: missing={missing_notes} extra={extra_notes}")
     for tool in curated.composite_tools:
         for field in ("name", "domain", "description"):
             if not isinstance(tool.get(field), str) or not tool[field]:
@@ -833,6 +886,11 @@ def load_curated(path: Path) -> Curated:
             raise SpecError(f"composite tool {tool['name']!r} needs kind 'read' or 'mutation'")
         if tool["domain"] not in DOMAIN_ORDER:
             raise SpecError(f"composite tool {tool['name']!r} has unknown domain")
+        if tool["domain"] in expected_domains and tool["kind"] != "read":
+            raise SpecError(
+                f"composite tool {tool['name']!r} belongs to a read-only opt-in domain and "
+                "must declare kind 'read'"
+            )
         operation_ids = tool.get("operation_ids")
         if (
             not isinstance(operation_ids, list)
@@ -894,7 +952,12 @@ def build_records(document: Any, curated: Curated) -> list[Record]:
     unknown = sorted(set(curated.tool_map) - known_ids)
     if unknown:
         raise SpecError(f"tool_map references unknown operationIds: {unknown}")
-    unknown_opt_in = sorted(set(curated.opt_in_tool_map) - known_ids)
+    opt_in_operations = {
+        operation_id: tool_name
+        for domain_map in curated.opt_in_tool_map.values()
+        for operation_id, tool_name in domain_map.items()
+    }
+    unknown_opt_in = sorted(set(opt_in_operations) - known_ids)
     if unknown_opt_in:
         raise SpecError(f"opt_in_tool_map references unknown operationIds: {unknown_opt_in}")
     patch_notes = {
@@ -925,9 +988,9 @@ def build_records(document: Any, curated: Curated) -> list[Record]:
             operation.operation_id
         )
         is_opt_in = False
-        if operation.operation_id in curated.opt_in_tool_map:
+        if operation.operation_id in opt_in_operations:
             is_opt_in = True
-            mcp = f"`{curated.opt_in_tool_map[operation.operation_id]}`{_OPT_IN_MARKER}"
+            mcp = f"`{opt_in_operations[operation.operation_id]}`{_OPT_IN_MARKER}"
         elif operation.operation_id in curated.tool_map:
             mcp = f"`{curated.tool_map[operation.operation_id]}`"
         else:
@@ -1015,7 +1078,12 @@ def validate_inventory(
         if len(matches) != 1:
             raise SpecError(f"rendered row for {operation_id} does not match exactly one operation")
 
-    opt_in_ids = set(curated.opt_in_tool_map)
+    opt_in_mapping = {
+        operation_id: tool_name
+        for domain_map in curated.opt_in_tool_map.values()
+        for operation_id, tool_name in domain_map.items()
+    }
+    opt_in_ids = set(opt_in_mapping)
     opt_in_operations = [
         operation for operation in expected if operation.operation_id in opt_in_ids
     ]
@@ -1024,7 +1092,7 @@ def validate_inventory(
     )
     if non_read:
         raise SpecError(f"opt-in operations must be reads: {non_read}")
-    for operation_id, tool_name in curated.opt_in_tool_map.items():
+    for operation_id, tool_name in opt_in_mapping.items():
         prefix = f"| `{operation_id}` |"
         matching = [line for line in rendered.splitlines() if line.startswith(prefix)]
         if len(matching) != 1 or f"`{tool_name}`{_OPT_IN_MARKER}" not in matching[0]:
@@ -1104,6 +1172,18 @@ def _tools_for_domain(records: Sequence[Record], domain: str) -> list[str]:
     return sorted(tools)
 
 
+def _opt_in_tools_for_domain(curated: Curated, domain: str) -> list[str]:
+    """The distinct tools an opt-in domain publishes: one-to-one then composite tools."""
+    one_to_one = list(dict.fromkeys(curated.opt_in_tool_map.get(domain, {}).values()))
+    composites = [str(tool["name"]) for tool in curated.composite_tools if tool["domain"] == domain]
+    return one_to_one + composites
+
+
+def _is_opt_in_composite(curated: Curated, tool: Mapping[str, Any]) -> bool:
+    """Whether *tool* is a composite of an opt-in domain (outside the default totals)."""
+    return str(tool["domain"]) in curated.opt_in_domains
+
+
 def _tool_counts(records: Sequence[Record], curated: Curated, domain: str) -> tuple[int, int]:
     """Return (one-to-one operations, total tools including composites).
 
@@ -1116,7 +1196,11 @@ def _tool_counts(records: Sequence[Record], curated: Curated, domain: str) -> tu
         if record.operation.domain == domain and not record.opt_in and record.mcp.startswith("`")
     )
     tools = len(_tools_for_domain(records, domain))
-    composites = sum(1 for tool in curated.composite_tools if tool["domain"] == domain)
+    composites = sum(
+        1
+        for tool in curated.composite_tools
+        if tool["domain"] == domain and not _is_opt_in_composite(curated, tool)
+    )
     return operations, tools + composites
 
 
@@ -1339,7 +1423,9 @@ def render_document(
         "sorted by path and then by the fixed method order GET, POST, PATCH, DELETE. The mapping "
         "is derived from the path only and the first matching rule wins. `network_status` is "
         "evaluated before `network` so the two status paths are not captured by the broader "
-        "network rule; `audit` never matches a path because it is provided by composite tools."
+        "network rule; `audit` never matches a path because it is provided by composite tools; "
+        "`waf` is evaluated before `admin_system` and `other` so `/waf/*` and "
+        "`/authentication/web-settings` are not captured by the broader rules."
     )
     add("")
     domain_counts = Counter(record.operation.domain for record in records)
@@ -1390,11 +1476,13 @@ def render_document(
     add("")
     add(
         f"Generated: {total_operations} audited operations exposed through "
-        f"{total_tools - len(curated.composite_tools)} one-to-one tools (the IPv4/IPv6 pairs "
-        f"share one tool each) plus {len(curated.composite_tools)} composite tools = "
-        f"{total_tools} MCP tools across "
-        f"{domains_with_tools} domains with tools. `admin_system` and `other` are "
-        "classification-only domains (0 tools); their full inventories are in §5."
+        f"{total_tools - len([tool for tool in curated.composite_tools if not _is_opt_in_composite(curated, tool)])} "
+        "one-to-one tools (the IPv4/IPv6 pairs share one tool each) plus "
+        f"{len([tool for tool in curated.composite_tools if not _is_opt_in_composite(curated, tool)])} "
+        f"composite tools = {total_tools} MCP tools across {domains_with_tools} domains with "
+        "tools. `admin_system` and `other` are classification-only domains (0 tools); the "
+        "opt-in domains (`management`, `waf`) are described in §4.12 and their full "
+        "inventories are in §5."
     )
     add("")
 
@@ -1403,8 +1491,9 @@ def render_document(
     add(
         "Composite tools add no new Sophos endpoint: they reuse the audited operations in "
         "`tool_map` and reason over their results. Each tool declares its `kind`: the three "
-        "audit tools are `read`, while the three firewall composites are `mutation` because "
-        "they PATCH `enabled`, create a cloned rule or apply a batch of rule updates. When "
+        "audit tools are `read`, while the three default firewall composites are `mutation` "
+        "because they PATCH `enabled`, create a cloned rule or apply a batch of rule updates; "
+        "the two WAF-rule composites belong to the opt-in `waf` domain and are `read`. When "
         "`SOPHOS_READ_ONLY_MODE=true`, only `read` tools may be registered; the mutation "
         "composites must not be registered in that mode."
     )
@@ -1623,14 +1712,14 @@ def render_document(
     add("")
     add(
         "The six default domains above are the surface an unset `SOPHOS_TOOL_DOMAINS` "
-        "publishes. One further domain is **opt-in and read-only**: `management` is registered "
-        "only when `SOPHOS_TOOL_DOMAINS` names it, so it is not part of the 145-operation / "
-        "114-tool totals above and its operations appear below instead of in the v1 tool "
-        "lists. Enabling it adds the tools to the selected default domains; read-only mode "
-        "changes nothing because the domain has no mutations."
+        "publishes. Two further domains are **opt-in and read-only**: `management` and `waf` "
+        "are registered only when `SOPHOS_TOOL_DOMAINS` names them, so they are not part of "
+        "the 145-operation / 114-tool totals above and their operations appear below (or in "
+        "the `WAF` section) instead of in the v1 tool lists. Enabling one adds its tools to "
+        "the selected default domains; read-only mode changes nothing because neither domain "
+        "has mutations."
     )
     add("")
-    opt_in_tools = list(dict.fromkeys(curated.opt_in_tool_map.values()))
     add(
         markdown_table(
             ("Domain", "Access", "Tools", "Covered operations", "Enabled by"),
@@ -1638,9 +1727,9 @@ def render_document(
                 (
                     _code(domain),
                     "read-only",
-                    str(len(opt_in_tools)),
-                    str(len(curated.opt_in_tool_map)),
-                    _code("SOPHOS_TOOL_DOMAINS=management"),
+                    str(len(_opt_in_tools_for_domain(curated, domain))),
+                    str(len(curated.opt_in_tool_map[domain])),
+                    _code(f"SOPHOS_TOOL_DOMAINS={domain}"),
                 )
                 for domain in curated.opt_in_domains
             ),
@@ -1648,32 +1737,38 @@ def render_document(
     )
     add("")
     add(
-        "The operations are covered (opt-in) rather than excluded: each one is implemented by "
-        "one of the read-only tools below, and its inventory row in §5 names that tool with an "
-        "`(opt-in)` marker so the default-surface decision stays visible per operation."
+        "The operations in `opt_in_tool_map` are covered (opt-in) rather than excluded: each "
+        "one is implemented by one of the read-only tools below, and its inventory row in §5 "
+        "names that tool with an `(opt-in)` marker so the default-surface decision stays "
+        "visible per operation. A composite tool of an opt-in domain is listed in §4.2 and in "
+        "its domain section."
     )
     add("")
-    opt_in_rows: list[tuple[str, str, str]] = []
-    for tool_name in opt_in_tools:
-        operation_ids = [
-            operation_id
-            for operation_id, mapped in curated.opt_in_tool_map.items()
-            if mapped == tool_name
-        ]
-        opt_in_rows.append(
-            (
-                _code(tool_name),
-                ", ".join(_code(operation_id) for operation_id in operation_ids),
-                _cell(curated.opt_in_tool_notes[tool_name]),
+    for domain in curated.opt_in_domains:
+        domain_tools = list(dict.fromkeys(curated.opt_in_tool_map[domain].values()))
+        add(f"**`{domain}` opt-in tools**")
+        add("")
+        opt_in_rows: list[tuple[str, str, str]] = []
+        for tool_name in domain_tools:
+            operation_ids = [
+                operation_id
+                for operation_id, mapped in curated.opt_in_tool_map[domain].items()
+                if mapped == tool_name
+            ]
+            opt_in_rows.append(
+                (
+                    _code(tool_name),
+                    ", ".join(_code(operation_id) for operation_id in operation_ids),
+                    _cell(curated.opt_in_tool_notes[domain][tool_name]),
+                )
+            )
+        add(
+            markdown_table(
+                ("Tool", "Underlying operationIds", "Security question it answers"),
+                opt_in_rows,
             )
         )
-    add(
-        markdown_table(
-            ("Tool", "Underlying operationIds", "Security question it answers"),
-            opt_in_rows,
-        )
-    )
-    add("")
+        add("")
 
     add("## 5. Operations by domain")
     add("")
@@ -1691,6 +1786,13 @@ def render_document(
             add("- v1 tools: " + ", ".join(_code(tool) for tool in tools))
         else:
             add("- v1 tools: none")
+        opt_in_tools = (
+            _opt_in_tools_for_domain(curated, rule.key)
+            if rule.key in curated.opt_in_domains
+            else []
+        )
+        if opt_in_tools:
+            add("- opt-in tools: " + ", ".join(_code(tool) for tool in opt_in_tools))
         if composites:
             read_count = sum(
                 1

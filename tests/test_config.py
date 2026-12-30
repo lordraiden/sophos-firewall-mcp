@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from sophos_firewall_mcp import config as config_module
 from sophos_firewall_mcp.config import (
+    ALL_TOOL_DOMAINS,
     API_PATH_PREFIX,
     DEFAULT_CONFIRMATION_TIMEOUT,
     DEFAULT_INVOCATION_BURST,
@@ -25,6 +26,7 @@ from sophos_firewall_mcp.config import (
     MAX_CONCURRENCY_LIMIT,
     MAX_INVOCATION_BURST,
     MAX_INVOCATION_RATE_PER_MINUTE,
+    OPT_IN_TOOL_DOMAINS,
     TOOL_DOMAINS,
     ConfigurationError,
     ConfirmationMode,
@@ -692,6 +694,52 @@ def test_every_documented_domain_is_accepted() -> None:
     assert settings.tool_domains == TOOL_DOMAINS
 
 
+def test_the_opt_in_domains_are_management_and_waf() -> None:
+    assert OPT_IN_TOOL_DOMAINS == ("management", "waf")
+    assert ALL_TOOL_DOMAINS == TOOL_DOMAINS + OPT_IN_TOOL_DOMAINS
+    assert "management" not in TOOL_DOMAINS
+    assert "waf" not in TOOL_DOMAINS
+
+
+def test_every_accepted_domain_including_opt_in_is_accepted() -> None:
+    settings = Settings.from_env(env(SOPHOS_TOOL_DOMAINS=",".join(ALL_TOOL_DOMAINS)))
+
+    assert settings.tool_domains == ALL_TOOL_DOMAINS
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("waf", ("waf",)),
+        ("management", ("management",)),
+        ("waf,management", ("management", "waf")),
+        ("waf,firewall", ("firewall", "waf")),
+        ("management,waf,audit", ("audit", "management", "waf")),
+    ],
+)
+def test_opt_in_domains_are_accepted_alone_or_combined(raw: str, expected: tuple[str, ...]) -> None:
+    settings = Settings.from_env(env(SOPHOS_TOOL_DOMAINS=raw))
+
+    assert settings.tool_domains == expected
+
+
+def test_the_unknown_domain_message_names_the_opt_in_domains_too() -> None:
+    with pytest.raises(ConfigurationError) as excinfo:
+        Settings.from_env(env(SOPHOS_TOOL_DOMAINS="waffle"))
+
+    message = str(excinfo.value)
+    assert "unknown domain" in message
+    for name in ALL_TOOL_DOMAINS:
+        assert name in message
+
+
+def test_a_repeated_opt_in_domain_is_rejected() -> None:
+    with pytest.raises(ConfigurationError) as excinfo:
+        Settings.from_env(env(SOPHOS_TOOL_DOMAINS="waf,waf"))
+
+    assert "more than once" in str(excinfo.value)
+
+
 @pytest.mark.parametrize("raw", ["", "   ", "\t", "\n"])
 def test_a_blank_tool_domains_value_is_rejected(raw: str) -> None:
     """A blank value is a mistake to report, not an absent setting to default."""
@@ -725,7 +773,7 @@ def test_an_unknown_tool_domain_is_rejected(raw: str) -> None:
 
     message = str(excinfo.value)
     assert "unknown domain" in message
-    for name in TOOL_DOMAINS:
+    for name in ALL_TOOL_DOMAINS:
         assert name in message
 
 

@@ -107,7 +107,7 @@ Rules for live tests:
 The file name uses the canonical domain key from
 [`docs/API-COVERAGE.md`](../API-COVERAGE.md) §3: `firewall_rules`, `nat_rules`,
 `addresses`, `services`, `auth_users`, `live_users`, `ipsec_vpn`, `ssl_vpn`,
-`network_status`, `network`, `audit`, `admin_system`, `other`.
+`network_status`, `network`, `audit`, `waf`, `admin_system`, `other`.
 
 Every record starts with the mandatory environment table:
 
