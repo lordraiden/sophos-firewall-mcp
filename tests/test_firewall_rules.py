@@ -1351,6 +1351,7 @@ SUMMARY_RULE_KEYS = {
     "position",
     "ipFamily",
     "enabled",
+    "description",
     "action",
     "logTraffic",
     "schedule",
@@ -1385,6 +1386,7 @@ async def test_summary_returns_exactly_the_triage_members(router: Any) -> None:
     assert item["position"] == 1
     assert item["ipFamily"] == "ipv4"
     assert item["enabled"] is False
+    assert item["description"] == "Allow LAN to WAN"
     assert item["action"] == "accept"
     assert item["logTraffic"] is True
     # The match references keep the full projection's bounded shapes.
@@ -1398,7 +1400,6 @@ async def test_summary_returns_exactly_the_triage_members(router: Any) -> None:
     # The posture is reduced to its one bit, never the object.
     assert item["requiresAuthentication"] is True
     for omitted in (
-        "description",
         "createdAt",
         "updatedAt",
         "securityFeatures",
@@ -1407,6 +1408,71 @@ async def test_summary_returns_exactly_the_triage_members(router: Any) -> None:
         "ruleType",
     ):
         assert omitted not in item
+
+
+@pytest.mark.parametrize(
+    ("family", "collection"),
+    [("ipv4", IPV4_COLLECTION), ("ipv6", IPV6_COLLECTION)],
+)
+async def test_summary_includes_a_populated_description_for_both_families(
+    router: Any, family: str, collection: str
+) -> None:
+    rule = (
+        ipv4_rule(description="Allow LAN to WAN")
+        if family == "ipv4"
+        else ipv6_rule(description="Allow LAN to WAN over IPv6")
+    )
+    router.get(collection).mock(return_value=httpx.Response(200, json=page([rule])))
+
+    result = await call(make_server(), "firewall_rule_list", {"view": "summary"}, family=family)
+
+    assert result.is_error is False
+    item = result.structured_content["items"][0]
+    expected = "Allow LAN to WAN" if family == "ipv4" else "Allow LAN to WAN over IPv6"
+    assert item["description"] == expected
+    assert item["ipFamily"] == family
+
+
+@pytest.mark.parametrize(
+    ("family", "collection"),
+    [("ipv4", IPV4_COLLECTION), ("ipv6", IPV6_COLLECTION)],
+)
+async def test_summary_keeps_an_empty_description_distinct_from_a_missing_one(
+    router: Any, family: str, collection: str
+) -> None:
+    rule = ipv4_rule(description="") if family == "ipv4" else ipv6_rule(description="")
+    router.get(collection).mock(return_value=httpx.Response(200, json=page([rule])))
+
+    result = await call(make_server(), "firewall_rule_list", {"view": "summary"}, family=family)
+
+    assert result.is_error is False
+    item = result.structured_content["items"][0]
+    # An empty description is a real value: it stays published as "", never omitted.
+    assert item["description"] == ""
+
+
+@pytest.mark.parametrize(
+    ("family", "collection"),
+    [("ipv4", IPV4_COLLECTION), ("ipv6", IPV6_COLLECTION)],
+)
+async def test_summary_omits_a_missing_or_null_description_for_both_families(
+    router: Any, family: str, collection: str
+) -> None:
+    for payload_kind in ("missing", "null"):
+        rule = ipv4_rule() if family == "ipv4" else ipv6_rule()
+        if payload_kind == "missing":
+            rule.pop("description")
+        else:
+            rule["description"] = None
+        router.get(collection).mock(return_value=httpx.Response(200, json=page([rule])))
+
+        result = await call(make_server(), "firewall_rule_list", {"view": "summary"}, family=family)
+
+        assert result.is_error is False
+        item = result.structured_content["items"][0]
+        # The summary serializer omits unset members: absent is never published as null.
+        assert "description" not in item
+        assert item["ipFamily"] == family
 
 
 async def test_summary_is_materially_smaller_and_carries_no_null_noise(router: Any) -> None:
@@ -1470,6 +1536,7 @@ async def test_summary_covers_the_ipv6_family(router: Any) -> None:
     item = result.structured_content["items"][0]
     assert set(item) == SUMMARY_RULE_KEYS
     assert item["ipFamily"] == "ipv6"
+    assert item["description"] == "Allow LAN to WAN"
     assert item["sourceNetworks"]["ipv6Addresses"] == [{"name": "2001:db8::/32"}]
     assert item["destinationNetworks"]["ipv6Groups"] == [{"name": "WAN-IPV6"}]
     assert "ipv4Addresses" not in item["sourceNetworks"]
@@ -1575,8 +1642,10 @@ async def test_order_view_returns_only_the_ordering_members(router: Any) -> None
     assert [item["name"] for item in items] == ["allow-dmz", "block-all"]
     assert [item["action"] for item in items] == ["accept", "drop"]
     for item in items:
-        # Nothing the full or summary projection carries leaks into the order view.
+        # Nothing the full or summary projection carries leaks into the order view,
+        # including the description the summary view now publishes.
         assert set(item) == {"position", "name", "ipFamily", "enabled", "action"}
+        assert "description" not in item
         assert item["ipFamily"] == "ipv4"
 
 
@@ -1648,8 +1717,10 @@ async def test_summary_trims_the_text_block_too(router: Any) -> None:
 
     assert result.is_error is False
     text = result.content[0].text
-    assert "description" not in text
+    # The summary carries the rule's description, but never the full-rule extras.
+    assert '"description": "Allow LAN to WAN"' in text
     assert "createdAt" not in text
+    assert "securityFeatures" not in text
     assert "requiresAuthentication" in text
 
 
@@ -1780,6 +1851,31 @@ async def test_output_schemas_are_object_rooted_and_typed() -> None:
     assert "items" in listing["properties"]
     assert "wafRulesSkipped" in listing["properties"]
     assert "position" in listing["$defs"]["FirewallRuleOutput"]["properties"]
+    # The summary's description is declared by the full page schema the tool publishes.
+    assert "description" in listing["$defs"]["FirewallRuleOutput"]["properties"]
+    assert listing["$defs"]["FirewallRuleOutput"]["properties"]["description"]["type"] == [
+        "string",
+        "null",
+    ]
+
+
+async def test_summary_members_validate_against_the_published_output_schema(router: Any) -> None:
+    """#106: every summary member, including description, is declared by the full schema."""
+    router.get(IPV4_COLLECTION).mock(
+        return_value=httpx.Response(200, json=page([ipv4_rule(description="Allow LAN to WAN")]))
+    )
+    server = make_server()
+
+    result = await call(server, "firewall_rule_list", {"view": "summary"})
+
+    assert result.is_error is False
+    item = result.structured_content["items"][0]
+    tools = {tool.name: tool for tool in await server.list_tools()}
+    schema = tools["firewall_rule_list"].output_schema
+    assert schema is not None
+    declared = schema["$defs"]["FirewallRuleOutput"]["properties"]
+    assert set(item) <= set(declared)
+    assert item["description"] == "Allow LAN to WAN"
 
 
 # -- Model contract --------------------------------------------------------------------
@@ -2038,6 +2134,31 @@ def test_output_summary_omits_unset_members_but_keeps_position() -> None:
         "ipFamily": "ipv4",
         "position": None,
     }
+
+
+def test_output_summary_publishes_description_when_present_or_empty_and_omits_none() -> None:
+    """#106: description is optional; "" is a value, while absent/null is omitted."""
+    missing = FirewallRuleSummary(name="allow-lan-to-wan", ipFamily="ipv4")
+    explicit_none = FirewallRuleSummary(name="allow-lan-to-wan", ipFamily="ipv4", description=None)
+    empty = FirewallRuleSummary(name="allow-lan-to-wan", ipFamily="ipv4", description="")
+    populated = FirewallRuleSummary(
+        name="allow-lan-to-wan", ipFamily="ipv4", description="Allow LAN to WAN"
+    )
+
+    assert "description" not in missing.model_dump(by_alias=True, mode="json")
+    assert "description" not in explicit_none.model_dump(by_alias=True, mode="json")
+    assert empty.model_dump(by_alias=True, mode="json")["description"] == ""
+    dumped = populated.model_dump(by_alias=True, mode="json")
+    assert dumped["description"] == "Allow LAN to WAN"
+
+
+def test_summary_from_rule_copies_description_verbatim() -> None:
+    """#106: the summary projection copies the full rule's description as-is."""
+    rule = FirewallRuleOutput.model_validate(ipv4_rule(description="Allow LAN to WAN"))
+    summary = FirewallRuleSummary.from_rule(rule)
+
+    assert summary.description == "Allow LAN to WAN"
+    assert summary.model_dump(by_alias=True, mode="json")["description"] == "Allow LAN to WAN"
 
 
 def test_list_input_view_defaults_to_full_and_rejects_include_with_summary() -> None:

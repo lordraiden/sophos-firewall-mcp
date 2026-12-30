@@ -148,12 +148,23 @@ by **+228 bytes**:
 | Default (unset setting) | 113 | 201,023 | 0 | 43,154 | 19,430 | 263,607 |
 | With `--output-schemas` | 113 | 201,023 | 272,178 | 43,154 | 21,238 | 537,593 |
 
+**Issue #106 — the summary-view description.** `firewall_rule_list(view="summary")` now publishes
+the rule's `description` (the field is already declared by the full `FirewallRuleOutput` schema, so
+the opt-in output slice is byte-identical at 272,178). The two model-facing descriptions gained the
+word `description` in the summary-member list, so input grows 201,023 → 201,036 and descriptions
+43,154 → 43,167; both modes move by **+26 bytes**:
+
+| Surface | Tools | Input | Output | Descriptions | Envelope | Total wire line |
+|---|---:|---:|---:|---:|---:|---:|
+| Default (unset setting) | 113 | 201,036 | 0 | 43,167 | 19,430 | 263,633 |
+| With `--output-schemas` | 113 | 201,036 | 272,178 | 43,167 | 21,238 | 537,619 |
+
 **Output-schema cap.** `tests/test_catalog_size.py` bounds the output-schema slice separately
 because it is the largest component and the trim's main target. The bound moved from **260,000 to
 275,000 bytes** in 0.10.0 for the deliberate #93/#94/#98 additions; the measured output slice is
-**270,051 bytes** when published, leaving 4,949 bytes of headroom; the default publishes no output
+**272,178 bytes** when published, leaving 2,822 bytes of headroom; the default publishes no output
 slice. The total budget stays at `MEASURED_CATALOG_BYTES = 493,965` with a 10% growth limit
-(543,361 bytes); the full-schema mode measures 537,593 and the default 263,607, both within it.
+(543,361 bytes); the full-schema mode measures 537,619 and the default 263,633, both within it.
 
 The before/after table above is the historical comparison measured on the commit that introduced the
 output-schema trim (0.8.0); the 0.9.1 catalog was 494,055 bytes after its +36-byte description

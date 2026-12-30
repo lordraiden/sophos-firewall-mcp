@@ -23,8 +23,9 @@ Bearer API key.
 > client's call timeout, and on the modern protocol the sealed resume state expires at the same
 > bound. Dispatch and expiry are logged, a timeout leaves a `refused` audit record, and `auto`
 > still bypasses only clients that declared no elicitation — a capable client that never answers
-> is refused. The default catalog is 113 tools / 263,607 bytes (+228 bytes for the confirmation
-> note). **0.12.1** hardened the 0.12.0 publication with what a live run showed.
+> is refused. The default catalog is 113 tools / 263,633 bytes (+228 bytes for the confirmation
+> note, plus 26 bytes for the summary-view `description` sentence). **0.12.1** hardened the 0.12.0
+> publication with what a live run showed.
 > The appliance **does** store `translatedService`, and an explicit `null` removes it again, so the
 > port-translation path is no longer contract-only; `publish_wan_service` now **reads the created
 > pair back** and reports every member the appliance coerced, dropped or defaulted as a warning
@@ -43,7 +44,7 @@ Bearer API key.
 > rejects the `linkedFirewallRule`-without-translation shape that silently created an inert all-ANY
 > rule and validates the objects a NAT create references before writing; and stops
 > `audit_firewall_rules` from flagging the unlinked DNAT rules a publication legitimately creates.
-> The default catalog is 113 tools / 263,607 bytes (about 66k tokens). **0.11.0** stopped publishing
+> The default catalog is 113 tools / 263,633 bytes (about 66k tokens). **0.11.0** stopped publishing
 > each tool's `outputSchema` in `tools/list` by default. The schemas were **270 KB of the 526 KB catalog**, and the server still validates every
 > result against its output model and returns `structuredContent`; only the model-facing schema is
 > hidden. The default catalog drops from **526,432 to 254,434 bytes** (about **64k tokens** instead
@@ -487,14 +488,17 @@ verdict.
 bounded triage projection per rule instead of the whole rule:
 
 - identity and order: `id`, `name`, `position`, `ipFamily`;
+- metadata: `description` (bounded by the API contract to 255 characters);
 - state: `enabled`, `action`, `logTraffic`, `requiresAuthentication`;
 - coverage: `sourceZones`, `destinationZones`, `sourceNetworks`, `destinationNetworks`,
   `servicesOrGroups`, `schedule`.
 
-The `description`, `createdAt`, `updatedAt`, the security posture (`securityFeatures`,
-`userAuthentication`, `exclusions`) and the full `userAuthentication` object are absent; a member
-the appliance did not return is omitted rather than published as `null`. The page envelope is
-unchanged: `items`, `pages` and `wafRulesSkipped` keep their shape.
+The `createdAt`, `updatedAt`, the security posture (`securityFeatures`, `userAuthentication`,
+`exclusions`) and the full `userAuthentication` object are absent; a member the appliance did not
+return is omitted rather than published as `null`. An empty `description` (`""`) is a real value and
+stays published, so "absent" and "empty" remain distinguishable when scanning a rule base for
+missing descriptions. The page envelope is unchanged: `items`, `pages` and `wafRulesSkipped` keep
+their shape.
 
 Summary is for triage only. It carries enough identity (`id`, or the exact `name`) to call
 `firewall_rule_get`, and a rule must be read in full before it is cloned or mutated: a summary is
@@ -520,25 +524,25 @@ fall back to the `content` text block otherwise; never parse both.
 
 ## Context cost
 
-`tools/list` returns all **113 default tools in a single response**: **263,607 bytes** on the wire
+`tools/list` returns all **113 default tools in a single response**: **263,633 bytes** on the wire
 (the raw JSON-RPC response line over STDIO, including the trailing newline) — roughly
 **66k tokens** at ~4 bytes per token. The four-way split is:
 
 | Component | Bytes | Share |
 |---|---:|---:|
-| Input schemas | 201,023 | 76.3% |
+| Input schemas | 201,036 | 76.3% |
 | Output schemas | 0 | 0.0% |
-| Descriptions | 43,154 | 16.4% |
+| Descriptions | 43,167 | 16.4% |
 | Envelope (names, titles, annotations, JSON-RPC wrapper) | 19,430 | 7.4% |
 
 **`outputSchema` is opt-in as of 0.11.0.** The default omits the published output schema, which is
-**273,986 bytes smaller** than the same commit with schemas published (537,593 bytes) and the same
+**273,986 bytes smaller** than the same commit with schemas published (537,619 bytes) and the same
 113 tools, arguments and results: the server still validates every return value against its output
 model and returns `structuredContent`. Set `SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true` to publish the
-trimmed schemas again; that mode measures **537,593 bytes** (input 201,023 / output 272,178 /
-descriptions 43,154 / envelope 21,238). Measured over 0.11.0, the default catalog grew from 254,434
-to 263,607 bytes (+9,173, +3.6%): one tool, its description and its input schema, plus the
-confirmation-note sentence.
+trimmed schemas again; that mode measures **537,619 bytes** (input 201,036 / output 272,178 /
+descriptions 43,167 / envelope 21,238). Measured over 0.11.0, the default catalog grew from 254,434
+to 263,633 bytes (+9,199, +3.6%): one tool, its description and its input schema, plus the
+confirmation-note sentence and the summary-view `description` sentence.
 
 The 0.8.0 catalog trim (still applied when schemas are published) removed **133,883
 bytes (−21.3%)** from the pre-trim baseline measured with the same script (627,848
@@ -1093,10 +1097,11 @@ policy, including the threat model and residual risk, is in
   order matters.
 - **`firewall_rule_list`'s published `outputSchema`, when enabled, stays the full page shape.** With
   `view: "summary"` the result carries only the triage members, which are a strict subset of the
-  full projection plus `requiresAuthentication` (already declared by the full schema), so the
-  result validates against the published schema; the schema itself is not narrowed to the summary
-  fields and the full rule stays the contract. A summary is for triage: read the rule in full
-  before cloning or mutating it, and `include` together with `view: "summary"` is rejected before
+  full projection (including `description`, plus `requiresAuthentication`, already declared by the
+  full schema), so the result validates against the published schema; the schema itself is not
+  narrowed to the summary fields and the full rule stays the contract. A summary is for triage:
+  read the rule in full before cloning or mutating it, and `include` together with
+  `view: "summary"` is rejected before
   any request. This applies when `SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true`; the default publishes no
   output schema at all.
 - **The mutation audit log does not record calls the MCP SDK rejects.** A schema-invalid argument,
