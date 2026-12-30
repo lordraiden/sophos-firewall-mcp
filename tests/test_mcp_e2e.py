@@ -426,7 +426,7 @@ async def test_a_valid_prompt_renders_the_same_content_over_stdio(era: dict[str,
     assert over_stdio.messages == direct.messages
     text = over_stdio.messages[0].content.text
     assert "audit_firewall_rules" in text
-    assert '"checks": ["unused-object"]' in text
+    assert '"checks": ["unused-in-scanned-domains"]' in text
 
 
 @pytest.mark.parametrize("era", PROTOCOL_ERAS)

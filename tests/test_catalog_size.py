@@ -211,7 +211,8 @@ async def test_the_catalog_stays_within_the_measured_budget() -> None:
     # posture), #94 (the mutation-only ``confirmation`` on the shared gated outputs) and
     # #98 (``requiresAuthentication`` on the rule projection). #106 adds ``description``
     # to the summary projection only, which the full published schema already declares,
-    # so the measured output slice stays at 272,178 bytes.
+    # and #111 adds ``unusedObjectCoverage`` plus the extended check enum, so the
+    # measured output slice is 273,118 bytes (still under 275,000).
     assert output_bytes <= 275_000, output_bytes
 
 

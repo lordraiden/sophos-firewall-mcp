@@ -23,8 +23,9 @@ Bearer API key.
 > client's call timeout, and on the modern protocol the sealed resume state expires at the same
 > bound. Dispatch and expiry are logged, a timeout leaves a `refused` audit record, and `auto`
 > still bypasses only clients that declared no elicitation — a capable client that never answers
-> is refused. The default catalog is 113 tools / 263,633 bytes (+228 bytes for the confirmation
-> note, plus 26 bytes for the summary-view `description` sentence). **0.12.1** hardened the 0.12.0
+> is refused. The default catalog is 113 tools / 264,942 bytes (+1,309 bytes for the audit
+> hygiene checks, on top of +228 bytes for the confirmation note and 26 bytes for the
+> summary-view `description` sentence). **0.12.1** hardened the 0.12.0
 > publication with what a live run showed.
 > The appliance **does** store `translatedService`, and an explicit `null` removes it again, so the
 > port-translation path is no longer contract-only; `publish_wan_service` now **reads the created
@@ -44,7 +45,7 @@ Bearer API key.
 > rejects the `linkedFirewallRule`-without-translation shape that silently created an inert all-ANY
 > rule and validates the objects a NAT create references before writing; and stops
 > `audit_firewall_rules` from flagging the unlinked DNAT rules a publication legitimately creates.
-> The default catalog is 113 tools / 263,633 bytes (about 66k tokens). **0.11.0** stopped publishing
+> The default catalog is 113 tools / 264,942 bytes (about 66k tokens). **0.11.0** stopped publishing
 > each tool's `outputSchema` in `tools/list` by default. The schemas were **270 KB of the 526 KB catalog**, and the server still validates every
 > result against its output model and returns `structuredContent`; only the model-facing schema is
 > hidden. The default catalog drops from **526,432 to 254,434 bytes** (about **64k tokens** instead
@@ -234,6 +235,69 @@ families outside the VLAN-only interface writes (zones, gateways, routes, SD-WAN
 router advertisements, multicast, mDNS, country groups).
 The full per-operation inventory, with the reason for every exclusion, is in
 [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md).
+
+### Audit checks
+
+`audit_firewall_rules` runs 14 read-only checks over the firewall and NAT rule bases and
+the object inventory. Every check is evidence-based, bounded by `max_findings` and the
+80-page scan cap, and reports `notVerifiable` with the missing evidence instead of
+guessing. The checks are deliberately non-overlapping: `no-logging` already covers
+logging, so there is no `logging-disabled` check, and there is no `description-too-long`
+check because the projected description is validated at 255 characters and cannot
+preserve a longer value to inspect.
+
+| Group | Checks |
+|---|---|
+| Rule behaviour | `any-any`, `disabled`, `shadowed`, `no-logging`, `unrestricted-service` |
+| Rule metadata (hygiene, not security violations) | `missing-description`, `name-length` |
+| NAT linkage | `nat-without-rule` |
+| Object hygiene | `unused-in-scanned-domains`, `duplicate-address`, `duplicate-name`, `address-internal-conflict`, `duplicate-service` |
+| Segmentation diagnostics | `zone-network-alignment` |
+
+- **Rule metadata is hygiene, not a Sophos security violation.** `missing-description`
+  applies to firewall and NAT rules where the API exposes `description`; the API does not
+  require a description. `name-length` checks firewall rule names against the proven
+  50-character WebUI edit limit (the REST API accepts up to 60) and NAT rule names only
+  against the 60-character API maximum — no shorter WebUI limit is proven for NAT rules,
+  so none is guessed. No environment-specific naming convention is enforced; that belongs
+  in the external policy layer (CMDB/OPA). Both checks are `low` severity.
+- **Duplicate checks report candidates for consolidation, never instructions to delete.**
+  `duplicate-address` compares non-built-in address objects by normalized type and value
+  (IPv4/IPv6 addresses, networks, ranges, sorted lists and exact FQDN strings; an
+  `ipv4Address` is never equal to an `ipv4Network`). `duplicate-name` compares exact
+  (case-sensitive) names within one API collection only — IPv4/IPv6/FQDN addresses and
+  address groups, services and service groups — because those are separate collections.
+  `duplicate-service` compares normalized protocol and port parameters (TCP/UDP ranges as
+  `start-end` or `any`, IP protocol, ICMP/ICMPv6 type and code), never name similarity.
+  MAC address objects are a separate collection and are not part of the audit inventory;
+  MAC selections in rules are `notVerifiable` for `zone-network-alignment`.
+  `address-internal-conflict` is a separate check: the current REST projection exposes no
+  `is_internal`/`isInternal` field, so equivalent address definitions are reported as
+  `notVerifiable` instead of guessing a conflict, and the concern is never merged into
+  `duplicate-address`.
+- **Built-in and system-generated objects are excluded or classified.** Address and
+  address-group checks use the existing `#`-prefix and epoch-timestamp heuristic and
+  report how many objects were excluded. The appliance stamps every service with the
+  epoch sentinel, so built-in status cannot be established for services; duplicate
+  candidates involving such services are `info`, and `#`-prefixed system objects are
+  excluded.
+- **`unused-in-scanned-domains` is scoped, not a global non-use claim.** It reports an
+  object unreferenced by the scanned firewall rules, NAT rules and groups only, and
+  `unusedObjectCoverage` lists the inspected domains, the known uninspected reference
+  domains (firewall-rule exclusions, WAF rules, SD-WAN routes, local-service ACL
+  exception rules, IPsec site-to-site connections, IPsec remote-access settings and
+  SSL VPN remote-access policies) and the candidate count. It never claims an object is
+  globally unused.
+- **`zone-network-alignment` is conservative and NAT-aware.** It emits a finding only
+  when an enabled rule selects a concrete zone and a concrete network object whose address
+  value resolves entirely and unambiguously to stable (`static`) interface subnets of a
+  different configured zone, and — for the destination side — no enabled destination-NAT
+  rule that could match that network translates it into a selected zone. Source-zone
+  determination is not changed by NAT. FQDNs, MACs, countries, missing or unresolved
+  groups, dynamic or incomplete interface data, overlap across zones, unknown zones and
+  unresolved NAT are reported as `notVerifiable`. A CIDR overlap or an address outside
+  the configured subnets is never treated as proof that a rule cannot match; this check
+  diagnoses zone/network evidence, not full traffic semantics.
 
 ### Publishing a service on a WAN interface
 
@@ -524,25 +588,27 @@ fall back to the `content` text block otherwise; never parse both.
 
 ## Context cost
 
-`tools/list` returns all **113 default tools in a single response**: **263,633 bytes** on the wire
+`tools/list` returns all **113 default tools in a single response**: **264,942 bytes** on the wire
 (the raw JSON-RPC response line over STDIO, including the trailing newline) — roughly
 **66k tokens** at ~4 bytes per token. The four-way split is:
 
 | Component | Bytes | Share |
 |---|---:|---:|
-| Input schemas | 201,036 | 76.3% |
+| Input schemas | 201,189 | 75.9% |
 | Output schemas | 0 | 0.0% |
-| Descriptions | 43,167 | 16.4% |
-| Envelope (names, titles, annotations, JSON-RPC wrapper) | 19,430 | 7.4% |
+| Descriptions | 44,323 | 16.7% |
+| Envelope (names, titles, annotations, JSON-RPC wrapper) | 19,430 | 7.3% |
 
 **`outputSchema` is opt-in as of 0.11.0.** The default omits the published output schema, which is
-**273,986 bytes smaller** than the same commit with schemas published (537,619 bytes) and the same
-113 tools, arguments and results: the server still validates every return value against its output
-model and returns `structuredContent`. Set `SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true` to publish the
-trimmed schemas again; that mode measures **537,619 bytes** (input 201,036 / output 272,178 /
-descriptions 43,167 / envelope 21,238). Measured over 0.11.0, the default catalog grew from 254,434
-to 263,633 bytes (+9,199, +3.6%): one tool, its description and its input schema, plus the
-confirmation-note sentence and the summary-view `description` sentence.
+**274,926 bytes smaller** (50.9% of the schema-published catalog) than the same commit with
+schemas published (539,868 bytes) and the same 113 tools, arguments and results: the server still
+validates every return value against its output model and returns `structuredContent`. Set
+`SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true` to publish the trimmed schemas again; that mode measures
+**539,868 bytes** (input 201,189 / output 273,118 / descriptions 44,323 / envelope 21,238).
+Measured over 0.11.0, the default catalog grew from 254,434 to 264,942 bytes (+10,508, +4.1%):
+one tool, its description and its input schema, the confirmation-note and summary-view
+`description` sentences, and the audit hygiene checks (the extended check enum and the
+`unusedObjectCoverage` output).
 
 The 0.8.0 catalog trim (still applied when schemas are published) removed **133,883
 bytes (−21.3%)** from the pre-trim baseline measured with the same script (627,848
@@ -1089,7 +1155,11 @@ policy, including the threat model and residual risk, is in
   an indeterminate candidate, never a verdict. SD-WAN policy and its link selectors are not
   evaluated; when SD-WAN routes are configured the response says so instead of guessing a match.
   `audit_firewall_rules` does not request the security posture, so its findings are unchanged.
-  Findings are bounded and report truncation explicitly.
+  Findings are bounded and report truncation explicitly. Its 14 checks, their hygiene versus
+  security classification, duplicate canonicalization, scoped unused-object coverage
+  (`unusedObjectCoverage`) and NAT-aware `zone-network-alignment` limits are documented in
+  [Audit checks](#audit-checks). `unused-object` was renamed to `unused-in-scanned-domains`;
+  callers that passed the old check name must update it.
 - **A filtered `firewall_rule_list` has no evaluation position.** With `name_contains` or
   `name_not_equals` the appliance returns the filtered sequence, not the rule base's order, so
   every item reports `position: null`; a single-object read or write also reports `null`. `null`
