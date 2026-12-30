@@ -92,7 +92,8 @@ _UNUSED_REFERENCE_DOMAINS: tuple[str, ...] = (
 #: Known configuration domains that can reference address or service objects but are not
 #: scanned by this audit. Each name corresponds to a contract surface, not an invented
 #: domain: the compact firewall-rule projection omits exclusions, WAF rules are out of v1
-#: scope, SD-WAN routes and local-service ACL exception rules reference the same objects.
+#: scope, and SD-WAN routes, local-service ACL exception rules, IPsec site-to-site and
+#: remote-access settings and SSL VPN remote-access policies reference the same objects.
 _UNINSPECTED_REFERENCE_DOMAINS: tuple[str, ...] = (
     "firewall-rule-exclusions",
     "waf-rules",
@@ -100,6 +101,9 @@ _UNINSPECTED_REFERENCE_DOMAINS: tuple[str, ...] = (
     "sdwan-routes-ipv6",
     "acl-exception-rules-ipv4",
     "acl-exception-rules-ipv6",
+    "ipsec-site-to-site-connections",
+    "ipsec-remote-access",
+    "sslvpn-remote-access-policies",
 )
 
 #: The object inventory collections that feed the unused and hygiene checks.
@@ -123,8 +127,8 @@ _ALIGN_COUNTRY = "country network selection cannot be resolved to an interface z
 _ALIGN_MISSING = "a selected network object is missing from the scanned address or group inventory"
 _ALIGN_AMBIGUOUS = (
     "the selected network object does not map unambiguously to one configured interface zone "
-    "(it may lie outside configured subnets, overlap zones, or depend on dynamic or incomplete "
-    "interface data)"
+    "(it may lie outside configured subnets, overlap zones, depend on dynamic or incomplete "
+    "interface data, or overlap an interface whose zone is missing or unknown)"
 )
 _ALIGN_ZONE = "a referenced zone is not in the configured zone list"
 _ALIGN_NAT = (
@@ -1127,14 +1131,17 @@ def _check_duplicate_name(
 def _internal_value_conflict(values: list[bool | None]) -> bool | None:
     """Whether equivalent address definitions carry conflicting ``is_internal`` values.
 
-    Returns ``True`` when at least two known values differ, ``False`` when every known
-    value is the same and at least one is known, and ``None`` when any value is missing
-    (or no values were supplied) because a conflict cannot be established without evidence.
+    Returns ``True`` when at least two known values differ (even if another value is
+    missing), ``None`` when no conflict is established and at least one value is missing
+    (or no values were supplied), and ``False`` when all known values agree and none is
+    missing.
     """
+    known = {value for value in values if value is not None}
+    if len(known) > 1:
+        return True
     if not values or any(value is None for value in values):
         return None
-    known = {value for value in values if value is not None}
-    return len(known) > 1
+    return False
 
 
 def _check_address_internal_conflict(
@@ -1430,7 +1437,7 @@ class _InterfaceSubnet:
     """One interface address/prefix usable as zone-membership evidence."""
 
     interface: str
-    zone: str
+    zone: str | None
     network: ipaddress.IPv4Network | ipaddress.IPv6Network
     stable: bool
 
@@ -1440,15 +1447,18 @@ def _interface_subnets(
     family: IpFamily,
     zones_by_key: dict[str, Zone],
 ) -> list[_InterfaceSubnet]:
-    """The known interface subnets of one family, tagged stable or dynamic."""
+    """The interface subnets of one family, tagged stable or dynamic.
+
+    An interface whose zone is missing or not in the configured zone list is still kept,
+    with ``zone=None``: an overlapping unknown-zone subnet makes membership unresolved
+    instead of being silently ignored.
+    """
     result: list[_InterfaceSubnet] = []
     for interface in interfaces:
         zone_name = interface.zone.name if interface.zone is not None else None
-        if zone_name is None:
-            continue
-        zone_key = zone_name.casefold()
-        if zone_key not in zones_by_key:
-            continue
+        zone_key: str | None = None
+        if zone_name is not None and zone_name.casefold() in zones_by_key:
+            zone_key = zone_name.casefold()
         assignment: str | None
         if family == "ipv4":
             config4 = interface.ipv4
@@ -1542,9 +1552,9 @@ def _resolve_networks(
         overlapping = [subnet for subnet in subnets if subnet.network.overlaps(network)]
         if not overlapping:
             return None, (), _ALIGN_AMBIGUOUS
-        if any(not subnet.stable for subnet in overlapping):
+        if any(not subnet.stable or subnet.zone is None for subnet in overlapping):
             return None, (), _ALIGN_AMBIGUOUS
-        zones = {subnet.zone for subnet in overlapping}
+        zones = {subnet.zone for subnet in overlapping if subnet.zone is not None}
         if len(zones) != 1:
             return None, (), _ALIGN_AMBIGUOUS
         if not _network_covered(network, [subnet.network for subnet in overlapping]):

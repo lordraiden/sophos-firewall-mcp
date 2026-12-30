@@ -1450,6 +1450,7 @@ def test_address_internal_conflict_logic_with_evidence() -> None:
     from sophos_firewall_mcp.tools.audit.shared import _Budget, _ObjectEntry
 
     assert _internal_value_conflict([True, False]) is True
+    assert _internal_value_conflict([True, False, None]) is True
     assert _internal_value_conflict([True, True]) is False
     assert _internal_value_conflict([True, None]) is None
     assert _internal_value_conflict([]) is None
@@ -2003,6 +2004,42 @@ async def test_zone_network_alignment_is_not_verifiable_for_overlapping_zones(
     )
 
 
+async def test_zone_network_alignment_is_not_verifiable_for_unknown_zone_overlap(
+    router: Any,
+) -> None:
+    collections = _alignment_base()
+    collections[INTERFACES] = page(
+        [
+            interface("Port1", "LAN", "10.0.0.1", 24),
+            interface("Port2", "WAN", "203.0.113.1", 24),
+            interface("Port9", "MYSTERY", "203.0.113.0", 24),
+        ]
+    )
+    collections[RULES_V4] = page(
+        [
+            firewall_rule(
+                name="unknown-zone-overlap",
+                destinationZones={"zones": [{"name": "LAN"}]},
+                destinationNetworks={"ipv4Addresses": [{"name": "wan-host"}]},
+            )
+        ]
+    )
+    install(router, collections)
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["zone-network-alignment"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    entries = [
+        entry for entry in output["notVerifiable"] if entry["check"] == "zone-network-alignment"
+    ]
+    assert any("does not map unambiguously" in entry["reason"] for entry in entries)
+    assert any("wan-host" in entry["subjects"] for entry in entries)
+
+
 async def test_zone_network_alignment_is_not_verifiable_when_nat_is_unresolved(
     router: Any,
 ) -> None:
@@ -2139,6 +2176,9 @@ async def test_unused_in_scanned_domains_exposes_scan_coverage(router: Any) -> N
         "sdwan-routes-ipv6",
         "acl-exception-rules-ipv4",
         "acl-exception-rules-ipv6",
+        "ipsec-site-to-site-connections",
+        "ipsec-remote-access",
+        "sslvpn-remote-access-policies",
     ]
     assert coverage["objectsInspected"] == 1
     assert coverage["unreferencedCount"] == 1
