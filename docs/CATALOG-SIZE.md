@@ -293,11 +293,11 @@ The catalog is static for the process lifetime, so a client should:
 2. Prefer progressive discovery when the client supports it: load a subset of tools on
    demand instead of every definition up front. The MCP client guidance puts the threshold
    at 1–5% of the context window.
-3. Use `SOPHOS_READ_ONLY_MODE=true` to publish 74 tools instead of 113 when the deployment
+3. Use `SOPHOS_READ_ONLY_MODE=true` to publish 74 tools instead of 114 when the deployment
    only inspects.
 4. Use `SOPHOS_TOOL_DOMAINS` to publish only the domains the deployment needs.
    `SOPHOS_TOOL_DOMAINS=management` publishes the 14 read-only management tools (12,119 bytes
-   by default, 29,132 with output schemas); `SOPHOS_TOOL_DOMAINS=firewall,nat` publishes 14
-   tools and 89,037 bytes by default.
+   by default, 29,132 with output schemas); `SOPHOS_TOOL_DOMAINS=firewall,nat` publishes 16
+   tools and 118,158 bytes by default (174,182 with output schemas).
 5. Read `sophos://conventions` and the analysis prompts instead of loading the whole
    catalog when the client only needs the calling convention or a workflow.

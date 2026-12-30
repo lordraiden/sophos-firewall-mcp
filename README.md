@@ -45,7 +45,7 @@ Bearer API key.
 > rejects the `linkedFirewallRule`-without-translation shape that silently created an inert all-ANY
 > rule and validates the objects a NAT create references before writing; and stops
 > `audit_firewall_rules` from flagging the unlinked DNAT rules a publication legitimately creates.
-> The default catalog is 113 tools / 264,942 bytes (about 66k tokens). **0.11.0** stopped publishing
+> The default catalog is 114 tools / 285,068 bytes (about 71k tokens). **0.11.0** stopped publishing
 > each tool's `outputSchema` in `tools/list` by default. The schemas were **270 KB of the 526 KB catalog**, and the server still validates every
 > result against its output model and returns `structuredContent`; only the model-facing schema is
 > hidden. The default catalog drops from **526,432 to 254,434 bytes** (about **64k tokens** instead
@@ -771,7 +771,7 @@ A commented template is in [`.env.example`](.env.example).
 
 The application default for `SOPHOS_READ_ONLY_MODE` is `false`, but the shipped `.env.example` and
 `docker-compose.yml` set it to `true`: a copy-and-run deployment publishes the 74 read-only tools and
-no mutations. Exposing the 38 mutation tools requires an explicit `SOPHOS_READ_ONLY_MODE=false`.
+no mutations. Exposing the 40 mutation tools requires an explicit `SOPHOS_READ_ONLY_MODE=false`.
 Neither the Compose default nor the MCP tool annotations are an authorization boundary — the Sophos
 administrator profile behind the API key is what actually authorizes a request.
 

@@ -427,7 +427,7 @@ async def test_server_info_description_matches_the_declared_summary():
 
     The description is read from the installed distribution metadata, which lags behind
     ``pyproject.toml`` in a checkout that was never reinstalled: 0.7.0 published "152 typed
-    tools" against the registered tool count, and the drift test only checked the version. The
+    tools" against 112 registered tools, and the drift test only checked the version. The
     server publishes the installed summary verbatim, so the published description must equal
     the declared one exactly.
     """
