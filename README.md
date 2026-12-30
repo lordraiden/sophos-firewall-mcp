@@ -814,8 +814,8 @@ The server reads exactly these fifteen environment variables. There are no XML-e
 | `SOPHOS_CA_BUNDLE` | no | — | PEM CA bundle used to verify a private or self-signed appliance certificate. |
 | `SOPHOS_TIMEOUT` | no | `30` | Request timeout in seconds (connect, read, write and pool). |
 | `SOPHOS_MAX_CONCURRENCY` | no | `4` | Maximum concurrent HTTP requests to the appliance (1–64). A concurrency bound, not an invocation-rate limit; see [Invocation rate and concurrency](#invocation-rate-and-concurrency). |
-| `SOPHOS_INVOCATION_RATE_PER_MINUTE` | no | `60` | Sustained tool-invocation rate for the server-side limiter (1–6000 per minute). Every `tools/call` consumes one token; a composite consumes one invocation. See [Invocation rate and concurrency](#invocation-rate-and-concurrency). |
-| `SOPHOS_INVOCATION_BURST` | no | `10` | Burst capacity of the invocation-rate limiter (1–1000). Excess calls fail fast with an actionable `isError` result. |
+| `SOPHOS_INVOCATION_RATE_PER_MINUTE` | no | `120` | Sustained tool-invocation rate for the server-side limiter (1–6000 per minute). Every `tools/call` consumes one token; a composite consumes one invocation. See [Invocation rate and concurrency](#invocation-rate-and-concurrency). |
+| `SOPHOS_INVOCATION_BURST` | no | `20` | Burst capacity of the invocation-rate limiter (1–1000). Excess calls fail fast with an actionable `isError` result. |
 | `SOPHOS_READ_ONLY_MODE` | no | `false` | When `true`, mutation tools are not registered at all. The application default is `false`; the shipped `.env.example` and `docker-compose.yml` default to `true`. |
 | `SOPHOS_CONFIRMATION_MODE` | no | `required` | How a high-risk mutation handles a client that cannot answer a form-mode confirmation: `required` fails closed, `auto` lets that client proceed unconfirmed while capable clients are still asked. `auto` is a deliberate compatibility opt-out; see [Mutation risk policy](#mutation-risk-policy). |
 | `SOPHOS_CONFIRMATION_TIMEOUT` | no | `30` | Bound in seconds on an unanswered high-risk confirmation (finite, greater than 0). On the legacy handshake the server waits this long for the elicitation answer and then fails closed with a sanitized tool error; on the modern protocol the same value is the lifetime of the sealed resume state, so a late answer is rejected. Expiry fails closed under both `required` and `auto`; see [Mutation risk policy](#mutation-risk-policy). |
@@ -1237,7 +1237,7 @@ The server enforces two independent controls that are easy to conflate:
 | Control | What it bounds | Setting | Default | Ceiling |
 |---|---|---|---|---|
 | Concurrency | HTTP requests in flight at once | `SOPHOS_MAX_CONCURRENCY` | `4` | `64` |
-| Invocation rate | `tools/call` requests over time | `SOPHOS_INVOCATION_RATE_PER_MINUTE` / `SOPHOS_INVOCATION_BURST` | `60`/min, burst `10` | `6000`/min, burst `1000` |
+| Invocation rate | `tools/call` requests over time | `SOPHOS_INVOCATION_RATE_PER_MINUTE` / `SOPHOS_INVOCATION_BURST` | `120`/min, burst `20` | `6000`/min, burst `1000` |
 
 `SOPHOS_MAX_CONCURRENCY` is a **concurrency** bound: it caps how many HTTP requests overlap. It does
 not cap how many invocations a client may issue over time.
@@ -1264,11 +1264,15 @@ The server enforces it with a process-local token bucket at the MCP tool-dispatc
 - **Observable.** A throttled call logs one `WARNING` with the tool name and retry delay; arguments,
   credentials and appliance data are never logged.
 
-The defaults (60 invocations per minute, burst 10) are sized for an appliance-management workload: a
-human-driven session rarely exceeds a few calls per minute, and a short fan-out of ten is enough for a
-model listing several collections. Raise them for a deployment that legitimately needs more; the
-concurrency semaphore still bounds how many of those invocations overlap on the wire. The full
-policy, including the threat model and residual risk, is in
+The defaults (120 invocations per minute, burst 20) are sized for an appliance-management workload: a
+human-driven session rarely exceeds a few calls per minute, while an interactive agent issuing
+ordinary sequential verification batches needs more than ten back-to-back calls, and a short fan-out
+of twenty covers a model listing several collections or a composite plus its follow-up reads. Two
+invocations per second sustain longer workflows while still bounding a runaway loop. Raise or lower
+them for a deployment that legitimately needs a different allowance; the concurrency semaphore still
+bounds how many of those invocations overlap on the wire, and the higher allowance does not change
+the one-invocation-per-`tools/call` accounting for composite tools. The full policy, including the
+threat model and residual risk, is in
 [`docs/SECURITY-RATE-POLICY.md`](docs/SECURITY-RATE-POLICY.md).
 
 ## Known limitations and accepted regressions

@@ -218,8 +218,80 @@ def test_the_limiter_is_the_outermost_middleware() -> None:
 
 
 def test_the_defaults_are_finite_and_non_zero() -> None:
-    assert DEFAULT_INVOCATION_RATE_PER_MINUTE == 60
-    assert DEFAULT_INVOCATION_BURST == 10
+    assert DEFAULT_INVOCATION_RATE_PER_MINUTE == 120
+    assert DEFAULT_INVOCATION_BURST == 20
+
+
+# -- Default policy (issue #109) ---------------------------------------------
+
+
+def test_a_default_limiter_allows_a_burst_of_exactly_twenty() -> None:
+    clock = FakeClock()
+    limiter = InvocationRateLimiter(clock=clock)
+
+    assert [limiter.try_acquire() for _ in range(20)] == [None] * 20
+    assert limiter.try_acquire() == pytest.approx(0.5)
+
+
+def test_a_default_limiter_refills_at_two_tokens_per_second() -> None:
+    clock = FakeClock()
+    limiter = InvocationRateLimiter(clock=clock)
+
+    assert all(limiter.try_acquire() is None for _ in range(20))
+    # 120/min is 2/s, so one token takes 0.5 s.
+    assert limiter.try_acquire() == pytest.approx(0.5)
+    clock.advance(0.5)
+    assert limiter.try_acquire() is None
+
+
+def test_a_default_limiter_handles_partial_refill() -> None:
+    clock = FakeClock()
+    limiter = InvocationRateLimiter(clock=clock)
+
+    assert all(limiter.try_acquire() is None for _ in range(20))
+    clock.advance(0.25)
+    assert limiter.try_acquire() == pytest.approx(0.25)
+    clock.advance(0.25)
+    assert limiter.try_acquire() is None
+
+
+def test_a_default_limiter_caps_refill_at_the_burst() -> None:
+    clock = FakeClock()
+    limiter = InvocationRateLimiter(clock=clock)
+
+    assert all(limiter.try_acquire() is None for _ in range(20))
+    clock.advance(3600)
+    assert [limiter.try_acquire() for _ in range(20)] == [None] * 20
+    assert limiter.try_acquire() == pytest.approx(0.5)
+
+
+async def test_a_default_limiter_rejects_the_twenty_first_call_fail_fast() -> None:
+    limiter = InvocationRateLimiter(clock=FakeClock())
+
+    for _ in range(20):
+        assert await limiter(make_ctx(), accept) == {"ok": True}
+    start = time.monotonic()
+    result = await limiter(make_ctx(), accept)
+    elapsed = time.monotonic() - start
+
+    assert elapsed < 1.0
+    assert result["isError"] is True
+    assert result["resultType"] == "complete"
+    text = result["content"][0]["text"]
+    assert "Rate limit exceeded" in text
+    assert "120 tool invocations per minute" in text
+    assert "burst of 20" in text
+    assert "Retry after 1 second." in text
+
+
+async def test_a_default_limiter_admits_twenty_concurrent_calls() -> None:
+    limiter = InvocationRateLimiter(clock=FakeClock())
+
+    accepted = await asyncio.gather(*(limiter(make_ctx(), accept) for _ in range(20)))
+    rejected = await asyncio.gather(*(limiter(make_ctx(), accept) for _ in range(5)))
+
+    assert all(result == {"ok": True} for result in accepted)
+    assert all(result["isError"] is True for result in rejected)
 
 
 async def test_a_throttled_mrtr_resume_does_not_consume_the_confirmation() -> None:

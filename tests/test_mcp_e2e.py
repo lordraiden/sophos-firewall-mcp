@@ -628,6 +628,35 @@ async def test_a_rate_limited_tool_call_returns_an_iserror_result():
     assert "Retry after 1 second." in text
 
 
+async def test_default_rate_allows_a_burst_of_twenty_and_throttles_the_twenty_first_call():
+    """A default-configured server admits 20 back-to-back calls and rejects the 21st.
+
+    The server is built with the application's default invocation settings (120/minute,
+    burst 20), so this is the shipped policy over the real SDK wire path.
+    """
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{BASE}/firewall/rules/ipv4").mock(
+            return_value=httpx.Response(
+                200,
+                json={"items": [], "pages": {"current": 1, "size": 50, "maxSize": 100}},
+            )
+        )
+        async with Client(make_server()) as client:
+            accepted = [
+                await client.call_tool("firewall_rule_list", {"ip_family": "ipv4"})
+                for _ in range(20)
+            ]
+            throttled = await client.call_tool("firewall_rule_list", {"ip_family": "ipv4"})
+
+    assert all(result.is_error is False for result in accepted)
+    assert throttled.is_error is True
+    text = throttled.content[0].text
+    assert "Rate limit exceeded" in text
+    assert "120 tool invocations per minute" in text
+    assert "burst of 20" in text
+    assert "Retry after 1 second." in text
+
+
 # -- Cancellation ----------------------------------------------------------------------
 
 
