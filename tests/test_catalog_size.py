@@ -37,10 +37,16 @@ from sophos_firewall_mcp.server import create_server
 #: skip the validation test rather than fail collection when it is absent.
 jsonschema = pytest.importorskip("jsonschema")
 
-#: The measured total wire size of the catalog on the commit that introduced the trim.
+#: The measured total wire size of the catalog (with output schemas published).
 #: The budget below allows 10% growth, which is enough for a new tool or a reworded
 #: description but not for a schema regression.
-MEASURED_CATALOG_BYTES = 493_965
+#:
+#: Baseline history: 493,965 was measured on the commit that introduced the trim (0.8.0).
+#: Issue #108 deliberately adds ``firewall_rule_bulk_update``: two family variants whose
+#: item models cover the full update field set plus the per-item outcome output model.
+#: With output schemas published the catalog measures 561,387 bytes (539,868 -> 561,387,
+#: +21,519, +4.0%), so the baseline moves to 561,387 and the 10% budget to 617,525 bytes.
+MEASURED_CATALOG_BYTES = 561_387
 CATALOG_GROWTH_LIMIT = 0.10
 
 #: The sixteen getter sentences added by the tool-contract pass. The catalog trim must
@@ -199,7 +205,7 @@ async def test_the_catalog_stays_within_the_measured_budget() -> None:
     total = len(wire.encode("utf-8"))
     envelope = total - input_bytes - output_bytes - description_bytes
 
-    assert len(tools) == 113
+    assert len(tools) == 114
     assert input_bytes + output_bytes + description_bytes + envelope == total
     assert total <= int(MEASURED_CATALOG_BYTES * (1 + CATALOG_GROWTH_LIMIT)), (
         f"the catalog grew to {total} bytes; the measured budget is "
@@ -212,7 +218,9 @@ async def test_the_catalog_stays_within_the_measured_budget() -> None:
     # #98 (``requiresAuthentication`` on the rule projection). #106 adds ``description``
     # to the summary projection only, which the full published schema already declares,
     # and #111 adds ``unusedObjectCoverage`` plus the extended check enum, so the
-    # measured output slice is 273,118 bytes (still under 275,000).
+    # measured output slice was 273,118 bytes. Issue #108 adds the per-item outcome and
+    # overall result models for ``firewall_rule_bulk_update``, so the measured output
+    # slice is 274,495 bytes (still under 275,000, 505 bytes headroom).
     assert output_bytes <= 275_000, output_bytes
 
 
@@ -279,7 +287,7 @@ async def test_the_catalog_is_one_page_because_the_sdk_has_no_pagination_hook() 
         result = await client.list_tools()
 
     assert result.next_cursor is None
-    assert len(result.tools) == 113
+    assert len(result.tools) == 114
 
 
 async def test_the_model_facing_descriptions_survive_the_trim() -> None:
@@ -331,7 +339,7 @@ async def test_output_schemas_are_not_published_by_default() -> None:
     server = create_server(_settings(publish_output_schemas=False))
     tools = list(await server.list_tools())
 
-    assert len(tools) == 113
+    assert len(tools) == 114
     assert all(tool.output_schema is None for tool in tools)
     for internal in server._tool_manager.list_tools():
         assert internal.fn_metadata.output_schema is not None, internal.name
@@ -351,7 +359,7 @@ async def test_output_schemas_are_published_when_explicitly_requested() -> None:
     server = create_server(_settings(publish_output_schemas=True))
     tools = list(await server.list_tools())
 
-    assert len(tools) == 113
+    assert len(tools) == 114
     assert all(tool.output_schema is not None for tool in tools)
     assert sum(len(_compact(tool.output_schema)) for tool in tools) > 250_000
 

@@ -184,10 +184,36 @@ occurrences over 467 distinct names to 4,137 over 472, pinned in `tests/test_too
 **Output-schema cap.** `tests/test_catalog_size.py` bounds the output-schema slice separately
 because it is the largest component and the trim's main target. The bound moved from **260,000 to
 275,000 bytes** in 0.10.0 for the deliberate #93/#94/#98 additions; the measured output slice is
-**273,118 bytes** when published (after #111), leaving 1,882 bytes of headroom; the default
-publishes no output slice. The total budget stays at `MEASURED_CATALOG_BYTES = 493,965` with a 10%
-growth limit (543,361 bytes); the full-schema mode measures 539,868 and the default 264,942, both
-within it.
+**274,495 bytes** when published (after #108), leaving 505 bytes of headroom; the default
+publishes no output slice. The total baseline moved from `MEASURED_CATALOG_BYTES = 493,965` to
+**561,387** in issue #108 (the deliberate new composite tool below), so the 10% growth budget is
+**617,525 bytes**; the full-schema mode measures 561,387 and the default 285,068, both within it.
+
+**Issue #108 — bulk firewall-rule update.** One new composite tool, `firewall_rule_bulk_update`,
+with two family request variants whose item models cover the full field set of the single-rule
+update model, plus the per-item outcome and overall result output models. Measured on the
+implementation commit:
+
+| Surface | Tools | Input | Output | Descriptions | Envelope | Total wire line |
+|---|---:|---:|---:|---:|---:|---:|
+| Default (unset setting) | 114 | 219,453 | 0 | 45,975 | 19,640 | 285,068 |
+| With `--output-schemas` | 114 | 219,453 | 274,495 | 45,975 | 21,464 | 561,387 |
+
+**Delta against #111.** The default catalog grows by **+20,126 bytes (+7.6%)**: input
+201,189 → 219,453 (+18,264, the new tool's two union variants and their item schemas), descriptions
+44,323 → 45,975 (+1,652, the new tool description), envelope 19,430 → 19,640 (+210), output
+unchanged (not published by default). With `--output-schemas` the catalog grows by
+**+21,519 bytes (+4.0%)**: output 273,118 → 274,495 (+1,377, the per-item outcome and overall
+result models). The output slice remains under its 275,000-byte bound (274,495, 505 bytes
+headroom). The full-schema catalog exceeds the old 543,361-byte budget (539,868 + 21,519 =
+561,387), so `MEASURED_CATALOG_BYTES` is moved deliberately from 493,965 to 561,387 (budget
+617,525); the old baseline was measured on the 0.8.0 trim commit and had already been used by
+0.10.0, 0.12.0 and #111 without being moved. The published input property count moves from 1,341
+occurrences over 178 distinct names to 1,583 over 179; the output property count moves from 4,137
+occurrences over 472 distinct names to 4,155 over 482, pinned in `tests/test_tool_surface.py`.
+The all-seven-domain selection measures 128 tools / 297,084 bytes by default and 590,416 bytes
+with output schemas (291,284 output); management-only is unchanged at 14 tools / 12,119 bytes
+(29,132 with output schemas).
 
 The before/after table above is the historical comparison measured on the commit that introduced the
 output-schema trim (0.8.0); the 0.9.1 catalog was 494,055 bytes after its +36-byte description
@@ -267,11 +293,11 @@ The catalog is static for the process lifetime, so a client should:
 2. Prefer progressive discovery when the client supports it: load a subset of tools on
    demand instead of every definition up front. The MCP client guidance puts the threshold
    at 1–5% of the context window.
-3. Use `SOPHOS_READ_ONLY_MODE=true` to publish 74 tools instead of 113 when the deployment
+3. Use `SOPHOS_READ_ONLY_MODE=true` to publish 74 tools instead of 114 when the deployment
    only inspects.
 4. Use `SOPHOS_TOOL_DOMAINS` to publish only the domains the deployment needs.
    `SOPHOS_TOOL_DOMAINS=management` publishes the 14 read-only management tools (12,119 bytes
-   by default, 29,132 with output schemas); `SOPHOS_TOOL_DOMAINS=firewall,nat` publishes 14
-   tools and 89,037 bytes by default.
+   by default, 29,132 with output schemas); `SOPHOS_TOOL_DOMAINS=firewall,nat` publishes 16
+   tools and 118,158 bytes by default (174,182 with output schemas).
 5. Read `sophos://conventions` and the analysis prompts instead of loading the whole
    catalog when the client only needs the calling convention or a workflow.

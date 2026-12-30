@@ -74,6 +74,13 @@ from sophos_firewall_mcp.models.objects import serialize_epoch_sentinel
 
 __all__ = [
     "AnySelection",
+    "BulkUpdateFirewallRuleInput",
+    "BulkUpdateFirewallRuleIpv4Input",
+    "BulkUpdateFirewallRuleIpv4Item",
+    "BulkUpdateFirewallRuleIpv6Input",
+    "BulkUpdateFirewallRuleIpv6Item",
+    "BulkUpdateItemOutcome",
+    "BulkUpdateStatus",
     "CloneFirewallRuleInput",
     "CreateFirewallRuleInput",
     "CreateFirewallRuleIpv4Input",
@@ -88,6 +95,8 @@ __all__ = [
     "ExclusionsOutput",
     "FirewallAction",
     "FirewallRuleOrderEntry",
+    "FirewallRuleBulkUpdateItemOutcome",
+    "FirewallRuleBulkUpdateOutput",
     "FirewallRuleOutput",
     "FirewallRuleSummary",
     "GetFirewallRuleInput",
@@ -101,6 +110,7 @@ __all__ = [
     "ListFirewallRulesOutput",
     "ListFirewallRuleOrderOutput",
     "ListFirewallRuleSummariesOutput",
+    "MAX_BULK_FIREWALL_RULE_UPDATES",
     "MoveFirewallRuleInput",
     "MoveFirewallRuleOutput",
     "ObjectNameOrId",
@@ -937,6 +947,10 @@ class _UpdateFirewallRuleBase(_ClosedModel):
     Every member is optional and the adapter serializes with ``exclude_unset=True``, so an
     omitted member keeps its persisted value. ``id_or_name`` identifies the target and is
     never part of the body.
+
+    This base is shared by the single-rule update models and the bulk-update item models,
+    so a field added here reaches both surfaces at once and cannot silently be omitted from
+    a batch.
     """
 
     id_or_name: ObjectNameOrId = Field(
@@ -992,10 +1006,14 @@ class _UpdateFirewallRuleBase(_ClosedModel):
         return self
 
 
-class UpdateFirewallRuleIpv4Input(_UpdateFirewallRuleBase):
-    """Partially update an IPv4 firewall rule (``updateFirewallRuleIpv4``)."""
+class _UpdateFirewallRuleIpv4Fields(_ClosedModel):
+    """The IPv4-specific members of a rule JSON Merge Patch body.
 
-    ip_family: Literal["ipv4"]
+    Shared by :class:`UpdateFirewallRuleIpv4Input` and
+    :class:`BulkUpdateFirewallRuleIpv4Item`, so the bulk item covers the exact same field
+    set as the single-rule update by construction.
+    """
+
     source_networks: Ipv4NetworkMatch | None = Field(
         default=None,
         validation_alias=AliasChoices("source_networks", "sourceNetworks"),
@@ -1021,10 +1039,14 @@ class UpdateFirewallRuleIpv4Input(_UpdateFirewallRuleBase):
     )
 
 
-class UpdateFirewallRuleIpv6Input(_UpdateFirewallRuleBase):
-    """Partially update an IPv6 firewall rule (``updateFirewallRuleIpv6``)."""
+class _UpdateFirewallRuleIpv6Fields(_ClosedModel):
+    """The IPv6-specific members of a rule JSON Merge Patch body.
 
-    ip_family: Literal["ipv6"]
+    Shared by :class:`UpdateFirewallRuleIpv6Input` and
+    :class:`BulkUpdateFirewallRuleIpv6Item` (the IPv6 schema has no synchronized-security
+    heartbeat).
+    """
+
     source_networks: Ipv6NetworkMatch | None = Field(
         default=None,
         validation_alias=AliasChoices("source_networks", "sourceNetworks"),
@@ -1043,6 +1065,18 @@ class UpdateFirewallRuleIpv6Input(_UpdateFirewallRuleBase):
     )
 
 
+class UpdateFirewallRuleIpv4Input(_UpdateFirewallRuleIpv4Fields, _UpdateFirewallRuleBase):
+    """Partially update an IPv4 firewall rule (``updateFirewallRuleIpv4``)."""
+
+    ip_family: Literal["ipv4"]
+
+
+class UpdateFirewallRuleIpv6Input(_UpdateFirewallRuleIpv6Fields, _UpdateFirewallRuleBase):
+    """Partially update an IPv6 firewall rule (``updateFirewallRuleIpv6``)."""
+
+    ip_family: Literal["ipv6"]
+
+
 UpdateFirewallRuleInput = Annotated[
     Union[UpdateFirewallRuleIpv4Input, UpdateFirewallRuleIpv6Input],
     Field(discriminator="ip_family"),
@@ -1053,6 +1087,108 @@ Same split and same discriminator as :data:`CreateFirewallRuleInput`: the family
 network match, exclusions and security-feature members differ, so each family keeps its
 own merge-patch model and ``ip_family`` selects it. ``ip_family`` is never part of the
 PATCH body.
+"""
+
+
+# -- Bulk update (PATCH) requests ------------------------------------------------------
+
+#: Maximum number of rule updates one ``firewall_rule_bulk_update`` call may carry.
+#:
+#: Bounded deliberately: it supports the 40-rule workflow without turning one tool call into
+#: an unbounded write loop. The cap is enforced by the request model, so an oversized batch
+#: fails validation before any read, confirmation or write.
+MAX_BULK_FIREWALL_RULE_UPDATES = 50
+
+
+class BulkUpdateFirewallRuleIpv4Item(_UpdateFirewallRuleIpv4Fields, _UpdateFirewallRuleBase):
+    """One target and partial PATCH of a bulk IPv4 firewall-rule update.
+
+    It carries ``id_or_name`` plus every member of
+    :class:`UpdateFirewallRuleIpv4Input` except ``ip_family``: both models inherit the same
+    two field bases, so the bulk schema cannot drift from the single-rule update schema.
+    Omitted members keep their persisted value and an explicit ``null`` is accepted only
+    for the removable members the single-rule update allows to remove.
+    """
+
+    @model_validator(mode="after")
+    def _reject_empty_patch(self) -> Self:
+        if not (self.model_fields_set - {"id_or_name"}):
+            raise ValueError("no fields to update: supply at least one member to change")
+        return self
+
+
+class BulkUpdateFirewallRuleIpv6Item(_UpdateFirewallRuleIpv6Fields, _UpdateFirewallRuleBase):
+    """One target and partial PATCH of a bulk IPv6 firewall-rule update.
+
+    Same structural parity with :class:`UpdateFirewallRuleIpv6Input` as the IPv4 item has
+    with the IPv4 update model.
+    """
+
+    @model_validator(mode="after")
+    def _reject_empty_patch(self) -> Self:
+        if not (self.model_fields_set - {"id_or_name"}):
+            raise ValueError("no fields to update: supply at least one member to change")
+        return self
+
+
+def _reject_duplicate_bulk_targets(updates: list[Any]) -> None:
+    """Reject a batch that names the same target identifier more than once."""
+    seen: set[str] = set()
+    for item in updates:
+        if item.id_or_name in seen:
+            raise ValueError("duplicate target: each rule may appear at most once in a batch")
+        seen.add(item.id_or_name)
+
+
+class BulkUpdateFirewallRuleIpv4Input(_ClosedModel):
+    """Bulk partial update of 1-50 IPv4 firewall rules (``updateFirewallRuleIpv4``)."""
+
+    ip_family: Literal["ipv4"]
+    updates: list[BulkUpdateFirewallRuleIpv4Item] = Field(
+        min_length=1,
+        max_length=MAX_BULK_FIREWALL_RULE_UPDATES,
+        description=(
+            "One to 50 rule updates for the ipv4 rule base. Each item names one existing "
+            "rule by id_or_name and carries the same partial PATCH fields as "
+            "firewall_rule_update; a rule may appear only once."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _check_unique_targets(self) -> Self:
+        _reject_duplicate_bulk_targets(self.updates)
+        return self
+
+
+class BulkUpdateFirewallRuleIpv6Input(_ClosedModel):
+    """Bulk partial update of 1-50 IPv6 firewall rules (``updateFirewallRuleIpv6``)."""
+
+    ip_family: Literal["ipv6"]
+    updates: list[BulkUpdateFirewallRuleIpv6Item] = Field(
+        min_length=1,
+        max_length=MAX_BULK_FIREWALL_RULE_UPDATES,
+        description=(
+            "One to 50 rule updates for the ipv6 rule base. Each item names one existing "
+            "rule by id_or_name and carries the same partial PATCH fields as "
+            "firewall_rule_update; a rule may appear only once."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _check_unique_targets(self) -> Self:
+        _reject_duplicate_bulk_targets(self.updates)
+        return self
+
+
+BulkUpdateFirewallRuleInput = Annotated[
+    Union[BulkUpdateFirewallRuleIpv4Input, BulkUpdateFirewallRuleIpv6Input],
+    Field(discriminator="ip_family"),
+]
+"""The request of the composite ``firewall_rule_bulk_update`` tool.
+
+Same family split and discriminator as :data:`UpdateFirewallRuleInput`: one call targets one
+rule base, each item carries the full update field set of that family, and the list is
+bounded to 1-50 items.
 """
 
 
@@ -1703,3 +1839,73 @@ class MoveFirewallRuleOutput(MutationResultMixin, _WireModel):
     name: str
     position: RulePosition
     referenceItem: ObjectRef | None = None
+
+
+#: The explicit outcome of one item in a bulk firewall-rule update.
+#:
+#: ``succeeded`` means the appliance accepted the PATCH; ``failed`` is a definitive API
+#: error; ``unknown`` means the write may have been applied (transport failure, ambiguous
+#: write or an undecodable 2xx response); ``not-attempted`` marks the items after the first
+#: item that did not succeed.
+BulkUpdateItemOutcome = Literal["succeeded", "failed", "unknown", "not-attempted"]
+
+#: The overall outcome of a bulk firewall-rule update.
+#:
+#: ``succeeded``: every item succeeded; ``partial``: at least one succeeded and at least one
+#: failed or has an unknown outcome; ``failed``: no item succeeded and the stopping item
+#: failed; ``unknown``: no item succeeded and the stopping item has an unknown outcome.
+BulkUpdateStatus = Literal["succeeded", "partial", "failed", "unknown"]
+
+
+class FirewallRuleBulkUpdateItemOutcome(_WireModel):
+    """The outcome of one item of a ``firewall_rule_bulk_update`` call.
+
+    It reports only identifiers, changed field *names* and a sanitized outcome -- never the
+    request body, the proposed field values or the rule's description. ``target`` is the
+    identifier the caller supplied; ``resolvedId``/``resolvedName`` are the canonical rule
+    the preflight resolved it to, when the appliance returned them.
+    """
+
+    target: str
+    resolvedId: str | None = None
+    resolvedName: str | None = None
+    changedFields: list[str]
+    outcome: BulkUpdateItemOutcome
+    httpStatus: int | None = None
+    errorCode: str | None = None
+    message: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_members(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Drop every unset optional member so the payload stays compact."""
+        data: dict[str, Any] = handler(self)
+        return {key: value for key, value in data.items() if value is not None}
+
+
+class FirewallRuleBulkUpdateOutput(MutationResultMixin, _WireModel):
+    """The result of a ``firewall_rule_bulk_update`` call.
+
+    The Sophos REST API has no multi-rule transaction, so the result is explicit about what
+    happened: per-item outcomes in request order, counts, an overall ``status`` and a
+    ``notes`` list stating that the batch is sequential and non-atomic, that earlier
+    successful updates remain applied if a later item fails, and that there is no automatic
+    rollback or retry.
+    """
+
+    ipFamily: Literal["ipv4", "ipv6"]
+    status: BulkUpdateStatus
+    total: int
+    succeeded: int
+    failed: int
+    unknown: int
+    notAttempted: int
+    items: list[FirewallRuleBulkUpdateItemOutcome]
+    notes: list[str]
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_members(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Drop the unset ``confirmation`` disposition, keeping every outcome member."""
+        data: dict[str, Any] = handler(self)
+        if data.get("confirmation") is None:
+            data.pop("confirmation", None)
+        return data

@@ -1403,10 +1403,10 @@ def render_document(
     add(
         "Composite tools add no new Sophos endpoint: they reuse the audited operations in "
         "`tool_map` and reason over their results. Each tool declares its `kind`: the three "
-        "audit tools are `read`, while the two firewall composites are `mutation` because "
-        "they PATCH `enabled` or create a cloned rule. When `SOPHOS_READ_ONLY_MODE=true`, only "
-        "`read` tools may be registered; the mutation composites must not be registered in "
-        "that mode."
+        "audit tools are `read`, while the three firewall composites are `mutation` because "
+        "they PATCH `enabled`, create a cloned rule or apply a batch of rule updates. When "
+        "`SOPHOS_READ_ONLY_MODE=true`, only `read` tools may be registered; the mutation "
+        "composites must not be registered in that mode."
     )
     add("")
     add(
@@ -1625,7 +1625,7 @@ def render_document(
         "The six default domains above are the surface an unset `SOPHOS_TOOL_DOMAINS` "
         "publishes. One further domain is **opt-in and read-only**: `management` is registered "
         "only when `SOPHOS_TOOL_DOMAINS` names it, so it is not part of the 145-operation / "
-        "113-tool totals above and its operations appear below instead of in the v1 tool "
+        "114-tool totals above and its operations appear below instead of in the v1 tool "
         "lists. Enabling it adds the tools to the selected default domains; read-only mode "
         "changes nothing because the domain has no mutations."
     )

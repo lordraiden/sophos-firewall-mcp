@@ -63,16 +63,18 @@ HOST = "192.0.2.10"
 KEY = "sfos_test_key_0123456789abcdef"
 BASE = f"https://{HOST}:4444/api/firewall-config/v1"
 
-#: The complete classification, pinned by name. 38 mutations: 24 high, 14 normal.
+#: The complete classification, pinned by name. 40 mutations: 26 high, 14 normal.
 EXPECTED_RISK: dict[str, Risk] = {
     # Firewall rule base: every change that can affect matching asks first. A create or
-    # clone is asked only when it is enabled in the same call.
+    # clone is asked only when it is enabled in the same call; a bulk update asks once
+    # unless every item changes only name/description.
     "firewall_rule_create": Risk.HIGH,
     "firewall_rule_update": Risk.HIGH,
     "firewall_rule_delete": Risk.HIGH,
     "firewall_rule_move": Risk.HIGH,
     "firewall_rule_set_enabled": Risk.HIGH,
     "firewall_rule_clone": Risk.HIGH,
+    "firewall_rule_bulk_update": Risk.HIGH,
     # NAT rule base: a created rule is enabled by default, so the create asks too.
     "nat_rule_create": Risk.HIGH,
     "nat_rule_update": Risk.HIGH,
@@ -151,8 +153,8 @@ def test_the_complete_map_is_pinned() -> None:
     declared = registered_tool_risks(make_server())
 
     assert declared == EXPECTED_RISK
-    assert len(declared) == 39
-    assert len(HIGH_RISK_TOOLS) == 25
+    assert len(declared) == 40
+    assert len(HIGH_RISK_TOOLS) == 26
     assert len(set(EXPECTED_RISK) - HIGH_RISK_TOOLS) == 14
 
 

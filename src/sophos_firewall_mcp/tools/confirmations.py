@@ -265,6 +265,7 @@ def high_risk_confirmation(
     impact: str | Callable[[Any], str] = IRREVERSIBLE_IMPACT,
     *,
     when: Callable[[Any], bool] | None = None,
+    log_target: Callable[[Any], str] | None = None,
 ) -> Callable[
     [Any, Context[AppContext]],
     Awaitable[Elicit[DestructiveConfirmation] | DestructiveConfirmation],
@@ -310,6 +311,10 @@ def high_risk_confirmation(
             ``not-required`` disposition. The predicate must depend only on the validated
             request: the resolver is re-run on every MRTR round and must reach the same
             decision for the same arguments.
+        log_target: Optional safe description for the server-side dispatch/expiry log lines
+            and the auto-bypass ``WARNING``. Defaults to ``target``. A bulk confirmation
+            whose message carries a full approval manifest passes a summary here so free
+            text in the manifest (for example rule descriptions) never reaches the logs.
 
     Returns:
         An async resolver taking the tool's ``request`` argument and the SDK context.
@@ -319,6 +324,7 @@ def high_risk_confirmation(
         request: Any, ctx: Context[AppContext]
     ) -> Elicit[DestructiveConfirmation] | DestructiveConfirmation:
         tool_name = getattr(resolve, "__mcp_tool_name__", None)
+        describe = log_target if log_target is not None else target
         if when is not None and not when(request):
             # Nothing to ask: the effect is not immediate, so the normal-risk path applies.
             # The SDK accepts a plain return value and wraps it as an accepted outcome.
@@ -336,7 +342,7 @@ def high_risk_confirmation(
                     "%r on target %r without asking",
                     tool_name,
                     action,
-                    target(request),
+                    describe(request),
                 )
                 note_confirmation_disposition(ConfirmationDisposition.AUTO_BYPASSED)
                 return DestructiveConfirmation(confirm=True)
@@ -359,7 +365,7 @@ def high_risk_confirmation(
                     "confirmation dispatched: tool=%r action=%r target=%r mode=mrtr timeout=%gs",
                     tool_name,
                     action,
-                    target(request),
+                    describe(request),
                     timeout,
                 )
             return Elicit(
@@ -374,7 +380,7 @@ def high_risk_confirmation(
             "confirmation dispatched: tool=%r action=%r target=%r mode=legacy timeout=%gs",
             tool_name,
             action,
-            target(request),
+            describe(request),
             timeout,
         )
         try:
@@ -388,7 +394,7 @@ def high_risk_confirmation(
                 "the high-risk change was not sent",
                 tool_name,
                 action,
-                target(request),
+                describe(request),
                 timeout,
             )
             record_refused(tool=tool_name, request=request)

@@ -23,9 +23,9 @@ Bearer API key.
 > client's call timeout, and on the modern protocol the sealed resume state expires at the same
 > bound. Dispatch and expiry are logged, a timeout leaves a `refused` audit record, and `auto`
 > still bypasses only clients that declared no elicitation — a capable client that never answers
-> is refused. The default catalog is 113 tools / 264,942 bytes (+1,309 bytes for the audit
-> hygiene checks, on top of +228 bytes for the confirmation note and 26 bytes for the
-> summary-view `description` sentence). **0.12.1** hardened the 0.12.0
+> is refused. The default catalog is 114 tools / 285,068 bytes (0.12.2 measured 113 tools /
+> 264,942 bytes; the unreleased bulk firewall-rule update adds one composite tool, its
+> input schema and description). **0.12.1** hardened the 0.12.0
 > publication with what a live run showed.
 > The appliance **does** store `translatedService`, and an explicit `null` removes it again, so the
 > port-translation path is no longer contract-only; `publish_wan_service` now **reads the created
@@ -45,7 +45,7 @@ Bearer API key.
 > rejects the `linkedFirewallRule`-without-translation shape that silently created an inert all-ANY
 > rule and validates the objects a NAT create references before writing; and stops
 > `audit_firewall_rules` from flagging the unlinked DNAT rules a publication legitimately creates.
-> The default catalog is 113 tools / 264,942 bytes (about 66k tokens). **0.11.0** stopped publishing
+> The default catalog is 114 tools / 285,068 bytes (about 71k tokens). **0.11.0** stopped publishing
 > each tool's `outputSchema` in `tools/list` by default. The schemas were **270 KB of the 526 KB catalog**, and the server still validates every
 > result against its output model and returns `structuredContent`; only the model-facing schema is
 > hidden. The default catalog drops from **526,432 to 254,434 bytes** (about **64k tokens** instead
@@ -115,9 +115,9 @@ Bearer API key.
 
 ## What it does
 
-- **113 typed tools across 11 domains** (the default catalog; `SOPHOS_TOOL_DOMAINS` publishes a
+- **114 typed tools across 11 domains** (the default catalog; `SOPHOS_TOOL_DOMAINS` publishes a
   subset), covering 145 audited operations of the checked-in OpenAPI
-  contract (`firewall_config_openapi.yaml`, 700 operations) plus 6 composite tools that add no new
+  contract (`firewall_config_openapi.yaml`, 700 operations) plus 7 composite tools that add no new
   endpoint. The IPv4 and IPv6 families share one tool each, selected by a required `ip_family`
   argument. Every tool maps to a documented `operationId`; the mapping is in
   [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md). One further domain, the **opt-in read-only
@@ -198,13 +198,13 @@ one key across automations.
 
 ## Tool surface
 
-113 tools, 11 domains: **74 read-only and 39 mutations**, of which **7 take no arguments** and 106
+114 tools, 11 domains: **74 read-only and 40 mutations**, of which **7 take no arguments** and 107
 take arguments. The Access column shows whether a domain exposes mutation tools; with
 `SOPHOS_READ_ONLY_MODE=true` the server registers **74 tools and 0 mutations**.
 
 This is the complete **default** catalog. A deployment that needs only some of it sets
 `SOPHOS_TOOL_DOMAINS` to publish just those domains — see [Domain selection](#domain-selection).
-One additional domain, **`management`**, is opt-in and read-only: it is not part of the 113 tools,
+One additional domain, **`management`**, is opt-in and read-only: it is not part of the 114 tools,
 never registers a mutation, and is published only when `SOPHOS_TOOL_DOMAINS` names it.
 
 The server publishes its identity in `serverInfo`: `name`, `title`, `version`, `websiteUrl` and a
@@ -215,7 +215,7 @@ computed per instance.
 
 | Domain | Tools | Access | Coverage |
 |---|---:|---|---|
-| Firewall rules (IPv4/IPv6) | 8 | read + write | List, get, create, update, delete and move, plus `firewall_rule_set_enabled` (PATCH `enabled`) and `firewall_rule_clone` (get + create). The required `ip_family` selects the IPv4 or IPv6 rule base. A created rule is never auto-enabled or repositioned. |
+| Firewall rules (IPv4/IPv6) | 9 | read + write | List, get, create, update, delete and move, plus `firewall_rule_set_enabled` (PATCH `enabled`), `firewall_rule_clone` (get + create) and `firewall_rule_bulk_update` (1–50 partial PATCHes of one family with one confirmation). The required `ip_family` selects the IPv4 or IPv6 rule base. A created rule is never auto-enabled or repositioned. |
 | NAT rules (IPv4/IPv6) | 7 | read + write | List, get, create, update, delete and move; `ip_family` selects the rule base. A create requires `position` (`top`, `bottom`, `after` or `before`), because the appliance rejects a create without it. `publish_wan_service` publishes an inbound service as the DNAT rule plus the accepting firewall rule it needs, in one call. |
 | Addresses and address groups | 27 | read + write | IPv4/IPv6 addresses and groups (one tool each, `ip_family` selects the collection), FQDN addresses and groups (full CRUD), MAC addresses (full CRUD), country groups (read-only). |
 | Services and service groups | 10 | read + write | List, get, create, update, delete. |
@@ -226,7 +226,7 @@ computed per instance.
 | Network architecture | 28 | read + VLAN-only write | Interfaces, zones, gateways, static unicast routes, SD-WAN routes, DHCP servers/leases/relays, DNS settings/host entries/request routes, static neighbors. The only writes are `network_interface_create_vlan`, `network_interface_update_vlan` and `network_interface_delete_vlan`, which read the interface first and refuse any type other than `vlan`. |
 | Network status | 2 | read-only | DNS protection status and cellular WAN modem status. |
 | Audit (composite) | 3 | read-only | `audit_firewall_rules`, `explain_connectivity`, `find_object_usage`. Configuration analysis over the audited read operations; they add no new endpoint. |
-| Management (**opt-in**) | 14 | read-only | Local-service ACL exception rules, API and support access, the administrator inventory and access profiles/permissions, login protection and MFA, security and pattern updates, log destinations, and DoS protection summary and policies. Published only when `SOPHOS_TOOL_DOMAINS=management`; not part of the 113-tool default. |
+| Management (**opt-in**) | 14 | read-only | Local-service ACL exception rules, API and support access, the administrator inventory and access profiles/permissions, login protection and MFA, security and pattern updates, log destinations, and DoS protection summary and policies. Published only when `SOPHOS_TOOL_DOMAINS=management`; not part of the 114-tool default. |
 
 Excluded by design: all bulk deletes, administrator CRUD (the opt-in `management` domain *reads* the
 administrator inventory and access profiles but cannot create, update or delete an account or a
@@ -368,7 +368,8 @@ part of the published contract, so a test pins every mutation's pair.
 - `destructiveHint: false` is reserved for operations that only add state: the eleven
   creates and `firewall_rule_clone`. Everything that replaces, removes or reorders existing
   state — the eleven JSON Merge Patch updates, the eleven deletes, the two moves,
-  `firewall_rule_set_enabled` and `live_user_disconnect` — publishes `destructiveHint: true`.
+  `firewall_rule_set_enabled`, `firewall_rule_bulk_update` and `live_user_disconnect` — publishes
+  `destructiveHint: true`.
 - `idempotentHint` is independent of `destructiveHint`. Deletes, updates, moves and the
   enable/disable flip are destructive and idempotent; creates and the clone are additive and
   not idempotent; `live_user_disconnect` is destructive and not idempotent because a live
@@ -380,7 +381,7 @@ part of the published contract, so a test pins every mutation's pair.
 
 ### Mutation risk policy
 
-Every one of the 39 mutations declares exactly one risk level when it is registered — by
+Every one of the 40 mutations declares exactly one risk level when it is registered — by
 name in the code, never inferred from an HTTP verb or a CRUD name. A test pins the complete
 map, so a new mutation cannot ship unclassified, and registration refuses a level and a
 confirmation gate that disagree. The level decides whether the SDK asks the client before
@@ -391,7 +392,7 @@ the handler body can send any REST request.
   service or MAC object is not referenced by any rule yet, and the appliance refuses a
   delete while a rule, NAT rule or group still references the object, so an unreferenced
   delete cannot alter traffic.
-- **`high` (25 tools)** declares a confirmation gate that fails closed whenever it asks.
+- **`high` (26 tools)** declares a confirmation gate that fails closed whenever it asks.
   High risk covers changes that can directly alter active firewall/NAT policy, disrupt
   connectivity or management access, change access in a security-relevant way, or terminate
   a live session:
@@ -406,7 +407,7 @@ the handler body can send any REST request.
     evaluation order, or patching the rule base changes matching immediately; a new VLAN
     interface joins its zone and, with an address, can become reachable; a NAT rule is
     created enabled unless the caller disables it.
-  - *Argument-conditional (6):* `firewall_rule_create` and `firewall_rule_clone` ask only
+  - *Argument-conditional (7):* `firewall_rule_create` and `firewall_rule_clone` ask only
     when `enabled=true`; `network_user_create` asks only when `policies` or `vpn_access` is
     set; `publish_wan_service` asks only when `apply=true` and `enabled=true`;
     `firewall_rule_update` and `nat_rule_update` remain `high`-risk tools, but a PATCH
@@ -421,7 +422,10 @@ the handler body can send any REST request.
     same decision. The predicate is request-level by design: a new user placed in a group
     that existing rules already authenticate can become subject to those rules without a
     question, so create accounts with a least-privilege group and review group-based policy
-    separately.
+    separately. `firewall_rule_bulk_update` asks once for the whole batch when any item
+    supplies a functional field; a batch whose items supply only `name` and/or
+    `description` skips the question and records `not-required`, while the tool keeps its
+    `high` classification and destructive annotation.
 
 When the gate asks, the question is delivered on both protocol eras without emulating a
 server-initiated request the negotiated protocol no longer supports: an
@@ -459,14 +463,14 @@ Every tool that takes arguments publishes those arguments **flat**: the fields i
 lists are the fields the call sends, with no wrapper object. This matches the MCP specification's own
 call examples, so a model's prior is correct on the first attempt.
 
-106 of the 113 tools take arguments. The other 7 declare no request parameters and take an empty
+107 of the 114 tools take arguments. The other 7 declare no request parameters and take an empty
 `arguments` object: `dns_settings_get`, `ipsec_live_connection_list_ipv4`,
 `ipsec_remote_access_settings_get`, `live_user_list`, `network_status_cellular_wan`,
 `network_status_dns_protection` and `sslvpn_global_settings_get`.
 
 A tool whose request is a union of shapes publishes a root `oneOf` of the closed variants instead of
 one flat object, because each variant has its own required fields; the discriminator (`ip_family` or
-`type`) selects the variant. `firewall_rule_create`/`_update`, `nat_rule_create`/`_update`,
+`type`) selects the variant. `firewall_rule_create`/`_update`/`_bulk_update`, `nat_rule_create`/`_update`,
 `address_create`/`_update` and `address_group_create`/`_update` work this way, and
 `mac_address_create` publishes an `anyOf` because the API declares no discriminator for it.
 
@@ -512,7 +516,7 @@ A **delete** — `firewall_rule_delete` publishes `ip_family` and `id_or_name`:
 ### The IP family
 
 A tool that exists for both IP families publishes one required `ip_family` argument (`ipv4` or
-`ipv6`) instead of two tools. 40 tools take it. It is **required, not defaulted**: a default would
+`ipv6`) instead of two tools. 41 tools take it. It is **required, not defaulted**: a default would
 silently target one family, and for a mutation (delete, update, move, enable/disable, clone) that
 would make a destructive target a guess. The audit composites are the one exception: they are
 read-only and can span all families, so their `ip_family` is optional and omitting it means all of them (`find_object_usage` also accepts `fqdn`).
@@ -543,7 +547,8 @@ field means "all families" (`find_object_usage` also accepts `fqdn`).
                           "include": ["security_features"]}}}
 ```
 
-This is the verification path for a write. `firewall_rule_create` and `firewall_rule_update` accept
+This is the verification path for a write. `firewall_rule_create`, `firewall_rule_update` and each
+item of `firewall_rule_bulk_update` accept
 the same members, so you can write a rule and read it back to confirm the applied posture — the IPS
 and web policies, TLS decryption, the user-authentication requirement and the exclusions — instead
 of opening the Web Admin Console. `firewall_rule_list` honours the option per rule, so a whole page
@@ -557,6 +562,61 @@ The projection is **opt-in** so the default response and the published catalog s
 a tool-side selector and is never sent to the appliance. The two audit tools do not request it;
 `explain_connectivity` reads the schedule, user authentication and exclusions it needs for its own
 verdict.
+
+### Bulk updating firewall rules
+
+`firewall_rule_bulk_update` applies a bounded batch of partial rule updates of **one** IP family
+with **one** human decision. It reuses `updateFirewallRuleIpv4`/`updateFirewallRuleIpv6` and adds no
+endpoint. `updates` holds **1 to 50** items; each item names one existing rule by `id_or_name` and
+accepts the **full field set** of `firewall_rule_update`: `name`, `description`, `enabled`, `action`,
+`source_zones`/`destination_zones`, `source_networks`/`destination_networks`,
+`services_or_groups`, `user_authentication`, `exclusions`,
+`synchronized_security_heartbeat` (IPv4 only), `security_features`, `email_scanning`, `qos`,
+`log_traffic` and `schedule`. Each item may change a different subset; omitted fields keep their
+persisted value and an explicit `null` removes only the optional members the single-rule update
+allows to remove. Rule **order** is not part of the batch: use `firewall_rule_move`.
+
+```json
+{"jsonrpc": "2.0", "id": 5, "method": "tools/call",
+ "params": {"name": "firewall_rule_bulk_update",
+            "arguments": {"ip_family": "ipv4",
+                          "updates": [
+                            {"id_or_name": "rule-a", "enabled": true},
+                            {"id_or_name": "rule-b", "description": "documented",
+                             "schedule": null}
+                          ]}}}
+```
+
+Safety sequence:
+
+1. **Validate the whole batch before any I/O.** Duplicate targets, empty patches, non-removable
+   `null`s, family-specific fields on the wrong family and unknown fields reject the call before any
+   read, confirmation or write.
+2. **One confirmation for the exact batch.** Any item that changes a functional field produces one
+   confirmation listing the total count and every target with its changed field names and a compact
+   proposed-value summary; the list is never truncated. A batch whose items change only `name`
+   and/or `description` skips the question (`confirmation: "not-required"`), like a metadata-only
+   `firewall_rule_update`. The approval is bound to the exact arguments by the sealed single-use
+   MRTR resume state, and a decline, cancel or unanswerable client under `required` mode sends
+   nothing.
+3. **Resolve every target before the first write.** A bounded read of the selected rule base (up to
+   500 rules, 100 per page) resolves each target to its canonical rule id (or name when the rule
+   has no id). A missing, ambiguous, WAF or duplicate target, a failed read, or a rule base larger
+   than the bounded scan rejects the whole batch with no writes.
+4. **Apply sequentially, stop on the first failure or unknown outcome.** The writes run in request
+   order, never in parallel and never retried. A decoded 2xx response is `succeeded`; a transport
+   failure after send or a 2xx whose body cannot be decoded is `unknown` (the write may have been
+   applied); any other API error is `failed`. The first `failed` or `unknown` item stops the batch
+   and the remaining items are reported `not-attempted`.
+
+The Sophos REST API has no transaction across multiple rules, so the batch is **not atomic**:
+earlier successful updates remain applied if a later item fails, and there is **no automatic
+rollback or automatic retry**. The result states this in `notes` and returns per-item `outcome`,
+`httpStatus`, sanitized `errorCode`/`message`, `changedFields`, the resolved id/name, counts
+(`total`, `succeeded`, `failed`, `unknown`, `notAttempted`) and an overall `status`
+(`succeeded`, `partial`, `failed` or `unknown`). Reconcile any `failed`/`unknown` item with
+`firewall_rule_get` before repeating it. The batch audit record carries the same redacted per-item
+evidence (see [Mutation audit log](#mutation-audit-log)).
 
 ### Scanning a rule base: `view: "summary"`
 
@@ -600,27 +660,29 @@ fall back to the `content` text block otherwise; never parse both.
 
 ## Context cost
 
-`tools/list` returns all **113 default tools in a single response**: **264,942 bytes** on the wire
+`tools/list` returns all **114 default tools in a single response**: **285,068 bytes** on the wire
 (the raw JSON-RPC response line over STDIO, including the trailing newline) — roughly
-**66k tokens** at ~4 bytes per token. The four-way split is:
+**71k tokens** at ~4 bytes per token. The four-way split is:
 
 | Component | Bytes | Share |
 |---|---:|---:|
-| Input schemas | 201,189 | 75.9% |
+| Input schemas | 219,453 | 77.0% |
 | Output schemas | 0 | 0.0% |
-| Descriptions | 44,323 | 16.7% |
-| Envelope (names, titles, annotations, JSON-RPC wrapper) | 19,430 | 7.3% |
+| Descriptions | 45,975 | 16.1% |
+| Envelope (names, titles, annotations, JSON-RPC wrapper) | 19,640 | 6.9% |
 
 **`outputSchema` is opt-in as of 0.11.0.** The default omits the published output schema, which is
-**274,926 bytes smaller** (50.9% of the schema-published catalog) than the same commit with
-schemas published (539,868 bytes) and the same 113 tools, arguments and results: the server still
+**276,319 bytes smaller** (49.2% of the schema-published catalog) than the same commit with
+schemas published (561,387 bytes) and the same 114 tools, arguments and results: the server still
 validates every return value against its output model and returns `structuredContent`. Set
 `SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true` to publish the trimmed schemas again; that mode measures
-**539,868 bytes** (input 201,189 / output 273,118 / descriptions 44,323 / envelope 21,238).
+**561,387 bytes** (input 219,453 / output 274,495 / descriptions 45,975 / envelope 21,464).
 Measured over 0.11.0, the default catalog grew from 254,434 to 264,942 bytes (+10,508, +4.1%):
 one tool, its description and its input schema, the confirmation-note and summary-view
 `description` sentences, and the audit hygiene checks (the extended check enum and the
-`unusedObjectCoverage` output).
+`unusedObjectCoverage` output). The bulk firewall-rule update adds one composite tool, its input
+schema and its description: against 0.12.2 the default catalog grows from 264,942 to 285,068 bytes
+(+20,126, +7.6%) and the schema-published catalog from 539,868 to 561,387 (+21,519, +4.0%).
 
 The 0.8.0 catalog trim (still applied when schemas are published) removed **133,883
 bytes (−21.3%)** from the pre-trim baseline measured with the same script (627,848
@@ -638,9 +700,9 @@ mode. The full method and the before/after table are in
 The opt-in `management` domain is measured separately: a management-only selection publishes
 **14 tools** and **12,119 bytes** of catalog (4,429 input, 5,369 descriptions, 2,321 envelope),
 about **3k tokens** with the default. With `--output-schemas` it is 29,132 bytes (16,789 output).
-All seven domains publish **126 tools** and **266,450 bytes** with the default (199,039 input,
-45,964 descriptions, 21,447 envelope), or **555,306 bytes** with output schemas. The numbers are
-measured on the 0.11.0 release commit, recorded in [`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md)
+All seven domains publish **128 tools** and **297,084 bytes** with the default (223,882 input,
+51,344 descriptions, 21,858 envelope), or **590,416 bytes** with output schemas (291,284 output).
+The numbers are measured on the current tree, recorded in [`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md)
 and reproducible
 with `scripts/measure_catalog.py --domains management` and
 `scripts/measure_catalog.py --domains firewall,nat,objects,users,network,audit,management`.
@@ -660,10 +722,10 @@ The catalog is static for the process lifetime, so:
 - **Prefer progressive discovery** when the client supports it: load a subset of tools on demand
   instead of every definition up front. The MCP client guidance puts the threshold at 1–5% of the
   context window.
-- **Use read-only mode** (`SOPHOS_READ_ONLY_MODE=true`) to publish 74 tools instead of 113 when the
+- **Use read-only mode** (`SOPHOS_READ_ONLY_MODE=true`) to publish 74 tools instead of 114 when the
   deployment only inspects.
 - **Use domain selection** (`SOPHOS_TOOL_DOMAINS`) to publish only the domains the deployment needs:
-  `SOPHOS_TOOL_DOMAINS=firewall,nat` publishes 14 tools, and adding `SOPHOS_READ_ONLY_MODE=true`
+  `SOPHOS_TOOL_DOMAINS=firewall,nat` publishes 16 tools, and adding `SOPHOS_READ_ONLY_MODE=true`
   publishes 4. `SOPHOS_TOOL_DOMAINS=management` publishes the 14 read-only management tools (12 KB,
   ~3k tokens by default; 29 KB, ~7k tokens with `SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true`). See
   [Domain selection](#domain-selection).
@@ -697,7 +759,7 @@ The server reads exactly these fifteen environment variables. There are no XML-e
 | `SOPHOS_READ_ONLY_MODE` | no | `false` | When `true`, mutation tools are not registered at all. The application default is `false`; the shipped `.env.example` and `docker-compose.yml` default to `true`. |
 | `SOPHOS_CONFIRMATION_MODE` | no | `required` | How a high-risk mutation handles a client that cannot answer a form-mode confirmation: `required` fails closed, `auto` lets that client proceed unconfirmed while capable clients are still asked. `auto` is a deliberate compatibility opt-out; see [Mutation risk policy](#mutation-risk-policy). |
 | `SOPHOS_CONFIRMATION_TIMEOUT` | no | `30` | Bound in seconds on an unanswered high-risk confirmation (finite, greater than 0). On the legacy handshake the server waits this long for the elicitation answer and then fails closed with a sanitized tool error; on the modern protocol the same value is the lifetime of the sealed resume state, so a late answer is rejected. Expiry fails closed under both `required` and `auto`; see [Mutation risk policy](#mutation-risk-policy). |
-| `SOPHOS_TOOL_DOMAINS` | no | unset (all six default domains) | Comma-separated allowlist of the domains to publish: the six default identifiers `firewall`, `nat`, `objects`, `users`, `network`, `audit`, plus the opt-in read-only `management`. Unset publishes the complete 113-tool default surface; `management` is published only when named. See [Domain selection](#domain-selection). |
+| `SOPHOS_TOOL_DOMAINS` | no | unset (all six default domains) | Comma-separated allowlist of the domains to publish: the six default identifiers `firewall`, `nat`, `objects`, `users`, `network`, `audit`, plus the opt-in read-only `management`. Unset publishes the complete 114-tool default surface; `management` is published only when named. See [Domain selection](#domain-selection). |
 | `SOPHOS_PUBLISH_OUTPUT_SCHEMAS` | no | `false` | When `true`, publish each tool's trimmed `outputSchema` in `tools/list` (526,277 bytes instead of 254,434). It is off by default because the schemas are the largest catalog component; the server still validates results and returns `structuredContent` either way. See [Context cost](#context-cost). |
 
 Exactly one of `SOPHOS_API_KEY` / `SOPHOS_API_KEY_FILE` must be set; setting both is a startup error. The
@@ -709,7 +771,7 @@ A commented template is in [`.env.example`](.env.example).
 
 The application default for `SOPHOS_READ_ONLY_MODE` is `false`, but the shipped `.env.example` and
 `docker-compose.yml` set it to `true`: a copy-and-run deployment publishes the 74 read-only tools and
-no mutations. Exposing the 38 mutation tools requires an explicit `SOPHOS_READ_ONLY_MODE=false`.
+no mutations. Exposing the 40 mutation tools requires an explicit `SOPHOS_READ_ONLY_MODE=false`.
 Neither the Compose default nor the MCP tool annotations are an authorization boundary — the Sophos
 administrator profile behind the API key is what actually authorizes a request.
 
@@ -905,12 +967,12 @@ mutation tools *within* the selected domains.
 ## Domain selection
 
 `SOPHOS_TOOL_DOMAINS` narrows the published tool surface to the domains a deployment needs, so a
-client is not handed 113 tool definitions when it uses six. It is a comma-separated allowlist of six
+client is not handed 114 tool definitions when it uses six. It is a comma-separated allowlist of six
 stable default domain identifiers plus one opt-in domain:
 
 | Identifier | Tools | Read-only | Mutations | What it publishes |
 |---|---:|---:|---:|---|
-| `firewall` | 8 | 2 | 6 | Firewall rules, including `firewall_rule_set_enabled` and `firewall_rule_clone`. |
+| `firewall` | 9 | 2 | 7 | Firewall rules, including `firewall_rule_set_enabled`, `firewall_rule_clone` and `firewall_rule_bulk_update`. |
 | `nat` | 7 | 2 | 5 | NAT rules, including the `publish_wan_service` publication. |
 | `objects` | 37 | 16 | 21 | Addresses, address groups, FQDN addresses and groups, MAC addresses, country groups, services and service groups. |
 | `users` | 8 | 4 | 4 | General users, network users and live sessions. |
@@ -918,7 +980,7 @@ stable default domain identifiers plus one opt-in domain:
 | `audit` | 3 | 3 | 0 | The three composite tools. |
 | `management` (**opt-in**) | 14 | 14 | 0 | Local-service ACL exception rules, API and support access, the administrator inventory and access profiles/permissions, login protection and MFA, security and pattern updates, log destinations, and DoS protection. |
 
-Unset (the default) registers the six default domains in the order above: exactly the 113 tools, with
+Unset (the default) registers the six default domains in the order above: exactly the 114 tools, with
 the same names and the same order as before the setting existed. A selection is normalised to that
 order, so `SOPHOS_TOOL_DOMAINS=audit,firewall` and `SOPHOS_TOOL_DOMAINS=firewall,audit` publish the
 same catalog in the same order.
@@ -971,7 +1033,7 @@ this process actually registered and name the domains it did not enable. A promp
 when every tool its workflow names is registered, so a filtered instance never tells a model to call a
 tool it does not have. The full catalog totals stay visible in the resources, explicitly labelled as
 the catalog, so two deployments can be compared. Those catalog totals describe the default surface
-(145 operations, 113 tools, six default domains); the opt-in `management` tools are additional to
+(145 operations, 114 tools, six default domains); the opt-in `management` tools are additional to
 them, and the resources always report the tools this process actually registered.
 
 This is a context-budget control, not an authorization boundary: it does not replace the Sophos
@@ -999,7 +1061,9 @@ administrator profile or a host-side approval policy.
   repeated, because repeating it could duplicate a rule or a NAT entry.
 - **Every mutation leaves a redacted audit record.** One JSONL line per mutation call goes to `stderr`
   (see [Mutation audit log](#mutation-audit-log) below): tool, object, risk, how the confirmation was
-  resolved, HTTP status, ambiguity and outcome. No request or response body, no free text, no API key.
+  resolved, HTTP status, ambiguity and outcome; a bulk update adds redacted per-item evidence
+  (target, changed field names and outcome). No request or response body, no field values, no free
+  text, no API key.
 
 ### Mutation audit log
 
@@ -1025,6 +1089,7 @@ write a record.
 | `ambiguous` | `true` for an ambiguous write: the request may have been applied and is never retried. |
 | `duration_ms` | Wall time of the handler body. Argument validation and the confirmation round trip are not included. |
 | `outcome` | `succeeded`, `failed` (sent, then raised) or `refused` (nothing was sent). |
+| `bulk` | **Bulk calls only** (absent from every other record, whose field set is unchanged): `count` plus `items[]` with each item's `target`, changed field names (`fields`) and `outcome` (`succeeded`, `failed`, `unknown`, `not-attempted`). Never values, descriptions or request bodies. |
 
 `confirmation` tells the gate's story. `accepted` means a client was asked and answered; `declined`,
 `cancelled` and `refused` mean the call aborted with no request sent (`refused` also covers an `accept`
@@ -1034,14 +1099,25 @@ means `SOPHOS_CONFIRMATION_MODE=auto` let a high-risk change through for a clien
 `not-required` means no question was needed: an argument-conditional gate decided the change is not
 immediately effective (including a `firewall_rule_update` or `nat_rule_update` PATCH whose explicitly
 supplied fields are only `name` and/or `description`, whose `risk` is still `high`) or the mutation is
-`normal`.
+`normal`. A bulk update's top-level `outcome` is `succeeded` only when every item succeeded and
+`failed` otherwise (including partial failure and unknown outcomes); its `ambiguous` is `true` when
+any item outcome is `unknown`, and the per-item `bulk.items` show each target's own outcome. A
+declined, cancelled, refused or preflight-failed batch records every item as `not-attempted`.
+
+A bulk record looks like this (the first ten fields are identical to an ordinary record; `bulk` is
+added only for `firewall_rule_bulk_update`):
+
+```json
+{"ts":"2026-12-30T13:44:41.184Z","tool":"firewall_rule_bulk_update","ip_family":"ipv4","target":null,"risk":"high","confirmation":"accepted","http_status":409,"ambiguous":false,"duration_ms":3.21,"outcome":"failed","bulk":{"count":3,"items":[{"target":"rule-a","fields":["enabled"],"outcome":"succeeded"},{"target":"rule-b","fields":["enabled"],"outcome":"failed"},{"target":"rule-c","fields":["enabled"],"outcome":"not-attempted"}]}}
+```
 
 Two rules keep the log safe to ship:
 
-- **Allowlist, not filtering.** A record is assembled from the ten fields above. The API key, request and
-  response bodies, the elicitation `message`, `description` text, authentication passwords and any other
-  free text are never copied into it. `target` is the only caller-supplied string, and it is an object
-  identifier.
+- **Allowlist, not filtering.** A record is assembled from the ten fields above (plus the optional
+  redacted `bulk` object for a bulk update). The API key, request and response bodies, the
+  elicitation `message`, `description` text, authentication passwords and any other free text or
+  field value are never copied into it. `target` (and each bulk item's `target`) is the only
+  caller-supplied string, and it is an object identifier.
 - **`stderr` only.** `stdout` stays reserved for the MCP protocol; a test drives the real STDIO
   subprocess and asserts every stdout line is a JSON-RPC message.
 
@@ -1061,6 +1137,9 @@ jq -c 'select(.target == "allow-lan-to-wan") | {ts, tool, confirmation, http_sta
 
 # Ambiguous writes: reconcile these with a read before retrying anything.
 jq -c 'select(.ambiguous)' audit.jsonl
+
+# Bulk update outcomes, one line per item target (field names and outcomes only).
+jq -c 'select(.bulk) | {ts, confirmation, outcome, items: [.bulk.items[] | {target, fields, outcome}]}' audit.jsonl
 ```
 
 Calls the MCP SDK rejects *before* the handler runs are not recorded: schema-invalid arguments,
@@ -1193,6 +1272,17 @@ policy, including the threat model and residual risk, is in
   `view: "summary"` is rejected before
   any request. This applies when `SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true`; the default publishes no
   output schema at all.
+- **`firewall_rule_bulk_update` is a bounded, sequential, non-atomic batch.** One call carries 1–50
+  partial updates of one IP family; each item accepts the full `firewall_rule_update` field set and
+  rule ordering is not part of the batch (use `firewall_rule_move`). Every target is resolved
+  against a bounded preflight read of at most 500 rules before the first write; a missing,
+  ambiguous, WAF or duplicate target, or a larger rule base, rejects the whole batch with no
+  writes. The Sophos REST API has no transaction across rules: updates run in request order, the
+  first `failed` or `unknown` write stops the batch, later items are reported `not-attempted`, and
+  earlier successful updates remain applied. There is no automatic rollback and no automatic
+  retry; reconcile any `unknown` or failed item with `firewall_rule_get` before repeating it. A
+  batch whose items change only `name`/`description` skips the confirmation; any functional field
+  produces one confirmation for the exact batch.
 - **The mutation audit log does not record calls the MCP SDK rejects.** A schema-invalid argument,
   a transport with no back channel, or a rejected multi-round resume state fails before the
   handler runs and writes no audit record. The gate's own fail-closed decision and every

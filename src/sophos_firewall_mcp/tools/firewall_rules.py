@@ -1,7 +1,7 @@
 """Firewall-rule tools for the Sophos Firewall Configuration REST API.
 
 This module implements the twelve audited firewall-rule operations for IPv4 and IPv6 and
-the four composite tools the curated scope adds on top of them:
+the three composite tools the curated scope adds on top of them:
 
 =============================  ==========================================  =========
 Tool                           Underlying operation(s)                     Kind
@@ -14,6 +14,7 @@ Tool                           Underlying operation(s)                     Kind
 ``firewall_rule_move``         ``moveFirewallRuleIpv4``/``Ipv6``           mutation
 ``firewall_rule_set_enabled``  ``updateFirewallRuleIpv4``/``Ipv6`` (PATCH) mutation
 ``firewall_rule_clone``        ``getFirewallRuleIpv4``/``Ipv6`` + create    mutation
+``firewall_rule_bulk_update``  ``updateFirewallRuleIpv4``/``Ipv6`` (PATCH) mutation
 =============================  ==========================================  =========
 
 One tool per concept: the required ``ip_family`` argument selects the IPv4 or IPv6 rule
@@ -52,6 +53,16 @@ Safety decisions encoded here:
 * PATCH sends only the fields the caller set (``exclude_unset=True``) with the API's
   ``application/json`` content type; an explicit ``null`` on an optional member is a JSON
   Merge Patch removal. Nothing is retried: the shared client never retries writes.
+* ``firewall_rule_bulk_update`` applies 1-50 partial PATCHes of one IP family in one call
+  and produces at most one confirmation. Each item shares its field definitions with the
+  matching single-rule update model, so the full update field set is available per item.
+  Every target is resolved against a bounded preflight read of the rule base before the
+  first write; a missing, ambiguous, WAF or duplicate target rejects the whole batch with
+  no writes. After approval the PATCHes run sequentially, never in parallel and never
+  retried: the first failed or unknown item stops the batch, later items are reported
+  ``not-attempted`` and earlier successful updates remain applied. The result and the
+  confirmation state plainly that the batch is not atomic and has no rollback or retry.
+  Rule ordering is not part of the batch (use ``firewall_rule_move``).
 * Bulk delete exists in the API but is deliberately not registered: it is excluded
   from v1 because of its blast radius.
 
@@ -67,11 +78,12 @@ configuration, so every tool here is closed (``false``).
 Every mutation that can change the active rule base is ``Risk.HIGH`` and requires an
 explicit client confirmation before the appliance is touched
 (:func:`sophos_firewall_mcp.tools.high_risk_confirmation`): update, delete, move,
-set_enabled and, only when ``enabled=true`` makes the rule immediately effective, create
-and clone. A rule created or cloned disabled is ``Risk.NORMAL`` and asks nothing. The
-update gate is argument-conditional: a PATCH whose explicitly supplied fields are only
-``name`` and/or ``description`` changes only documentation and asks nothing, while any
-other field (including a mixed metadata/functional PATCH) still asks. The question is
+set_enabled, bulk_update and, only when ``enabled=true`` makes the rule immediately
+effective, create and clone. A rule created or cloned disabled is ``Risk.NORMAL`` and asks
+nothing. The update and bulk-update gates are argument-conditional: a PATCH (or every item
+of a batch) whose explicitly supplied fields are only ``name`` and/or ``description``
+changes only documentation and asks nothing, while any other field (including a mixed
+metadata/functional PATCH) still asks once. The question is
 delivered as an ``InputRequiredResult`` round trip on the modern (``2026-07-28``) protocol
 and as a standalone elicitation on the legacy handshake; a declined, cancelled or
 unanswerable confirmation aborts the call before any HTTP request is made.
@@ -79,8 +91,9 @@ unanswerable confirmation aborts the call before any HTTP request is made.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping, Sequence
-from typing import Annotated, Any, TypeVar
+from typing import Annotated, Any, NamedTuple, TypeVar
 from urllib.parse import quote
 
 from mcp.server.elicitation import ElicitationResult
@@ -88,16 +101,22 @@ from mcp.server.mcpserver import Context, MCPServer, Resolve
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BaseModel, ValidationError
 
+from sophos_firewall_mcp.client import LAST_HTTP_STATUS
 from sophos_firewall_mcp.context import AppContext
-from sophos_firewall_mcp.errors import SophosAPIError
+from sophos_firewall_mcp.errors import SophosAmbiguousWriteError, SophosAPIError
 from sophos_firewall_mcp.models.common import ObjectRef, Pages
 from sophos_firewall_mcp.models.firewall import (
+    BulkUpdateFirewallRuleInput,
+    BulkUpdateItemOutcome,
+    BulkUpdateStatus,
     CloneFirewallRuleInput,
     CreateFirewallRuleInput,
     CreateFirewallRuleIpv4Input,
     CreateFirewallRuleIpv6Input,
     DeleteFirewallRuleInput,
     DeleteFirewallRuleOutput,
+    FirewallRuleBulkUpdateItemOutcome,
+    FirewallRuleBulkUpdateOutput,
     FirewallRuleOrderEntry,
     FirewallRuleOutput,
     FirewallRuleSummary,
@@ -127,6 +146,7 @@ from sophos_firewall_mcp.tools import (
     require_confirmation,
     tool_error,
 )
+from sophos_firewall_mcp.tools.mutation_audit import BulkAuditItem, note_bulk_audit
 
 __all__ = ["project_ipv4_rule", "register_firewall_tools"]
 
@@ -163,6 +183,84 @@ _CONFIRM_FIREWALL_RULE_UPDATE = high_risk_confirmation(
     lambda request: _firewall_rule_target(request, request.id_or_name),
     "The change applies to the active rule base immediately.",
     when=lambda request: not is_metadata_only_update(request),
+)
+
+
+def _bulk_changed_fields(item: Any) -> tuple[str, ...]:
+    """The field names one bulk item explicitly supplies, in model order.
+
+    The target identifier is not a change. ``model_fields_set`` is the validated model's
+    supplied-field set, so aliases and explicit ``null`` values are judged by field name.
+    """
+    fields_set = item.model_fields_set
+    return tuple(
+        name for name in type(item).model_fields if name != "id_or_name" and name in fields_set
+    )
+
+
+#: Maximum characters of one proposed value in the approval manifest.
+_BULK_VALUE_SUMMARY_LIMIT = 60
+
+
+def _bulk_value_summary(item: Any, fields: Sequence[str]) -> str:
+    """A compact, deterministic proposed-value summary for one item's changed fields.
+
+    The field list itself is never truncated; only a long value rendering is abbreviated
+    with an ellipsis so the manifest stays readable. This text is for the human approval
+    prompt only: it is never written to the audit record or the server logs.
+    """
+    dumped = item.model_dump(mode="json", exclude_unset=True, exclude={"id_or_name"})
+    parts: list[str] = []
+    for field in fields:
+        if field not in dumped:
+            continue
+        rendered = json.dumps(
+            dumped[field], sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        )
+        if len(rendered) > _BULK_VALUE_SUMMARY_LIMIT:
+            rendered = rendered[: _BULK_VALUE_SUMMARY_LIMIT - 1] + "…"
+        parts.append(f"{field}={rendered}")
+    return ", ".join(parts)
+
+
+def _firewall_rule_bulk_update_target(request: Any) -> str:
+    """The full approval manifest: every target and every changed field, never truncated."""
+    entries: list[str] = []
+    for index, item in enumerate(request.updates, start=1):
+        fields = _bulk_changed_fields(item)
+        summary = _bulk_value_summary(item, fields)
+        entry = f"{index}. {item.id_or_name!r} [{', '.join(fields)}]"
+        if summary:
+            entry = f"{entry} ({summary})"
+        entries.append(entry)
+    count = len(request.updates)
+    noun = "rule" if count == 1 else "rules"
+    return f"in the {request.ip_family} rule base ({count} {noun} total): " + "; ".join(entries)
+
+
+def _firewall_rule_bulk_update_log_target(request: Any) -> str:
+    """A log-safe summary: the batch size and family, never rule values or descriptions."""
+    count = len(request.updates)
+    noun = "rule" if count == 1 else "rules"
+    return f"{count} firewall {noun} in the {request.ip_family} rule base"
+
+
+#: The impact sentence every bulk confirmation shows: no multi-rule transaction exists.
+_BULK_UPDATE_IMPACT = (
+    "The changes apply to the active rule base immediately. Updates are applied "
+    "sequentially and are not atomic: successful earlier updates remain applied if a later "
+    "item fails. There is no automatic rollback and no automatic retry."
+)
+
+#: One batch confirmation for the whole normalized request. An all-metadata batch (every
+#: item supplies only ``name`` and/or ``description``) asks nothing; any functional field in
+#: any item asks exactly once for the exact batch the sealed resume state binds.
+_CONFIRM_FIREWALL_RULE_BULK_UPDATE = high_risk_confirmation(
+    "bulk update the firewall rules",
+    _firewall_rule_bulk_update_target,
+    _BULK_UPDATE_IMPACT,
+    when=lambda request: any(not is_metadata_only_update(item) for item in request.updates),
+    log_target=_firewall_rule_bulk_update_log_target,
 )
 
 _CONFIRM_FIREWALL_RULE_MOVE = high_risk_confirmation(
@@ -221,8 +319,52 @@ _WAF_EXCLUDED = (
 #: Message for an update that would send an empty merge patch.
 _NO_UPDATE_FIELDS = "no fields to update: supply at least one member to change"
 
+#: Page size of the bounded preflight read of one rule base (the appliance's maximum).
+_BULK_PREFLIGHT_PAGE_SIZE = 100
+
+#: Maximum pages the preflight read walks; a larger rule base is rejected as unresolved.
+_BULK_PREFLIGHT_MAX_PAGES = 5
+
+#: Maximum rules the preflight read can resolve before it declares the scan incomplete.
+_BULK_PREFLIGHT_MAX_RULES = _BULK_PREFLIGHT_PAGE_SIZE * _BULK_PREFLIGHT_MAX_PAGES
+
+#: Per-item message for the items after the first failed or unknown write.
+_BULK_NOT_ATTEMPTED = "not attempted: an earlier item failed or has an unknown outcome"
+
 RuleT = TypeVar("RuleT", bound=BaseModel)
 CreateT = TypeVar("CreateT", bound=BaseModel)
+
+
+class _ResolvedBulkTarget(NamedTuple):
+    """One preflight-resolved target of a bulk update."""
+
+    requested: str
+    identifier: str
+    rule_id: str | None
+    rule_name: str | None
+
+
+def _bulk_item_outcome(
+    item: Any,
+    fields: Sequence[str],
+    target: _ResolvedBulkTarget,
+    *,
+    outcome: BulkUpdateItemOutcome,
+    http_status: int | None = None,
+    error_code: str | None = None,
+    message: str | None = None,
+) -> FirewallRuleBulkUpdateItemOutcome:
+    """Build one bounded per-item outcome without any request body or field value."""
+    return FirewallRuleBulkUpdateItemOutcome(
+        target=item.id_or_name,
+        resolvedId=target.rule_id,
+        resolvedName=target.rule_name,
+        changedFields=list(fields),
+        outcome=outcome,
+        httpStatus=http_status,
+        errorCode=error_code,
+        message=message,
+    )
 
 
 def _item_path(template: str, identifier: str) -> str:
@@ -547,6 +689,251 @@ class FirewallRuleAdapter(DomainAdapter):
         payload = await self._patch(_IPV6_ITEM, request.id_or_name, body)
         return _parse_ipv6_rule(payload)
 
+    async def _resolve_bulk_targets(
+        self,
+        collection: str,
+        family: str,
+        updates: Sequence[Any],
+    ) -> dict[str, _ResolvedBulkTarget]:
+        """Resolve every bulk target against a bounded read of the selected rule base.
+
+        The read walks at most ``_BULK_PREFLIGHT_MAX_PAGES`` pages of
+        ``_BULK_PREFLIGHT_PAGE_SIZE`` rules. Every target is matched by rule id or name;
+        a missing target, an ambiguous match, a WAF rule or a rule base larger than the
+        bounded scan raises a sanitized ``ToolError`` before any write. Two identifiers
+        that resolve to the same rule are rejected as a duplicate target.
+        """
+        raw_rules: list[tuple[str | None, str, str | None]] = []
+        page = 1
+        while True:
+            try:
+                payload = await self.client.get_page(
+                    collection,
+                    page=page,
+                    page_size=_BULK_PREFLIGHT_PAGE_SIZE,
+                    page_total=True,
+                )
+            except SophosAPIError as exc:
+                raise tool_error(exc) from exc
+            items = payload["items"]
+            for raw in items:
+                if not isinstance(raw, Mapping):
+                    raise ToolError("the appliance returned a malformed firewall-rule item")
+                name = raw.get("name")
+                if not isinstance(name, str) or not name:
+                    raise ToolError("the appliance returned a firewall-rule item without a name")
+                rule_id = raw.get("id")
+                if rule_id is not None and not isinstance(rule_id, str):
+                    raise ToolError(
+                        "the appliance returned a firewall-rule item with a malformed id"
+                    )
+                rule_type = raw.get("ruleType")
+                raw_rules.append(
+                    (
+                        rule_id if isinstance(rule_id, str) else None,
+                        name,
+                        rule_type if isinstance(rule_type, str) else None,
+                    )
+                )
+            pages = payload.get("pages")
+            total_pages: int | None = None
+            if isinstance(pages, Mapping):
+                candidate = pages.get("total")
+                if (
+                    isinstance(candidate, int)
+                    and not isinstance(candidate, bool)
+                    and candidate >= 0
+                ):
+                    total_pages = candidate
+            if total_pages is not None:
+                complete = page >= total_pages
+            else:
+                complete = len(items) < _BULK_PREFLIGHT_PAGE_SIZE
+            if complete:
+                break
+            if page >= _BULK_PREFLIGHT_MAX_PAGES:
+                raise ToolError(
+                    f"resolution incomplete: the {family} rule base exceeds the bounded "
+                    f"preflight scan of {_BULK_PREFLIGHT_MAX_RULES} rules; nothing was changed"
+                )
+            page += 1
+
+        resolved: dict[str, _ResolvedBulkTarget] = {}
+        canonical_targets: dict[str, str] = {}
+        for item in updates:
+            identifier = item.id_or_name
+            matches = [
+                rule
+                for rule in raw_rules
+                if (rule[0] is not None and rule[0] == identifier) or rule[1] == identifier
+            ]
+            if not matches:
+                raise ToolError(
+                    f"target {identifier!r} was not found in the {family} rule base; "
+                    "nothing was changed"
+                )
+            if len(matches) > 1:
+                raise ToolError(
+                    f"target {identifier!r} is ambiguous in the {family} rule base "
+                    f"({len(matches)} matches); use the rule's id; nothing was changed"
+                )
+            rule_id, rule_name, rule_type = matches[0]
+            if rule_type == "waf":
+                raise ToolError(f"{_WAF_EXCLUDED}; nothing was changed")
+            canonical = rule_id or rule_name
+            if canonical in canonical_targets:
+                raise ToolError(
+                    "duplicate target: two updates resolve to the same rule; nothing was changed"
+                )
+            canonical_targets[canonical] = identifier
+            resolved[identifier] = _ResolvedBulkTarget(
+                requested=identifier,
+                identifier=rule_id or rule_name,
+                rule_id=rule_id,
+                rule_name=rule_name,
+            )
+        return resolved
+
+    async def _patch_bulk_item(
+        self, template: str, target: _ResolvedBulkTarget, body: Mapping[str, Any]
+    ) -> tuple[BulkUpdateItemOutcome, int | None, str | None, str | None]:
+        """PATCH one bulk item exactly once and classify the outcome.
+
+        * a decoded 2xx response is ``succeeded``;
+        * a transport failure after send (``SophosAmbiguousWriteError``) or a 2xx response
+          whose body could not be decoded is ``unknown`` -- the write may have been
+          applied and must be reconciled with a read;
+        * any other typed API error is a definitive ``failed``;
+        * an unexpected exception is treated as ``unknown``, never as a safe failure.
+
+        Nothing is retried, and no response body is parsed into a rule projection.
+        """
+        try:
+            await self.client.patch(_item_path(template, target.identifier), json=body)
+        except SophosAmbiguousWriteError as exc:
+            return ("unknown", exc.status, exc.error_code, str(tool_error(exc)))
+        except SophosAPIError as exc:
+            if exc.status is not None and 200 <= exc.status < 300:
+                return (
+                    "unknown",
+                    exc.status,
+                    exc.error_code,
+                    "the appliance answered with a success status but the response could "
+                    "not be decoded; the outcome is unknown; read the rule back before "
+                    "retrying",
+                )
+            return ("failed", exc.status, exc.error_code, str(tool_error(exc)))
+        except Exception:
+            return (
+                "unknown",
+                None,
+                None,
+                "the update failed unexpectedly; the outcome is unknown; read the rule "
+                "back before retrying",
+            )
+        return ("succeeded", LAST_HTTP_STATUS.get(), None, None)
+
+    async def bulk_update_rule(
+        self, request: BulkUpdateFirewallRuleInput
+    ) -> FirewallRuleBulkUpdateOutput:
+        """Apply a bounded batch of partial rule updates sequentially.
+
+        Every item body is built and every target is resolved before the first PATCH.
+        The writes run in request order; the first failed or unknown item stops the batch
+        and the remaining items are reported ``not-attempted``. Earlier successful updates
+        remain applied: the REST API has no transaction across rules, so nothing is rolled
+        back and nothing is retried.
+        """
+        family = request.ip_family
+        template = _IPV6_ITEM if family == "ipv6" else _IPV4_ITEM
+        collection = _IPV6_COLLECTION if family == "ipv6" else _IPV4_COLLECTION
+        prepared: list[tuple[Any, dict[str, Any], tuple[str, ...]]] = []
+        for item in request.updates:
+            body = item.model_dump(by_alias=True, exclude_unset=True, exclude={"id_or_name"})
+            if not body:
+                raise ToolError(_NO_UPDATE_FIELDS)
+            prepared.append((item, body, _bulk_changed_fields(item)))
+
+        resolved = await self._resolve_bulk_targets(collection, family, request.updates)
+        audit_items = [
+            BulkAuditItem(target=item.id_or_name, fields=fields, outcome="not-attempted")
+            for item, _body, fields in prepared
+        ]
+        note_bulk_audit(audit_items)
+
+        outcomes: list[FirewallRuleBulkUpdateItemOutcome] = []
+        stopped = False
+        for index, (item, body, fields) in enumerate(prepared):
+            target = resolved[item.id_or_name]
+            if stopped:
+                outcomes.append(
+                    _bulk_item_outcome(
+                        item,
+                        fields,
+                        target,
+                        outcome="not-attempted",
+                        message=_BULK_NOT_ATTEMPTED,
+                    )
+                )
+                continue
+            kind, http_status, error_code, message = await self._patch_bulk_item(
+                template, target, body
+            )
+            outcomes.append(
+                _bulk_item_outcome(
+                    item,
+                    fields,
+                    target,
+                    outcome=kind,
+                    http_status=http_status,
+                    error_code=error_code,
+                    message=message,
+                )
+            )
+            audit_items[index] = BulkAuditItem(target=item.id_or_name, fields=fields, outcome=kind)
+            note_bulk_audit(audit_items)
+            if kind != "succeeded":
+                stopped = True
+
+        counts = {name: 0 for name in ("succeeded", "failed", "unknown", "not-attempted")}
+        for outcome in outcomes:
+            counts[outcome.outcome] += 1
+        succeeded = counts["succeeded"]
+        failed = counts["failed"]
+        unknown = counts["unknown"]
+        not_attempted = counts["not-attempted"]
+        status: BulkUpdateStatus
+        if succeeded == len(outcomes):
+            status = "succeeded"
+        elif succeeded:
+            status = "partial"
+        elif unknown and not failed:
+            status = "unknown"
+        else:
+            status = "failed"
+        notes = [
+            "Updates are applied sequentially and are not atomic: a successful earlier "
+            "update remains applied if a later item fails.",
+            "There is no automatic rollback and no automatic retry; reconcile any failed "
+            "or unknown item with firewall_rule_get before repeating it.",
+        ]
+        if unknown:
+            notes.append(
+                "At least one item has an unknown outcome: the write may have been applied; "
+                "read the rule back before retrying."
+            )
+        return FirewallRuleBulkUpdateOutput(
+            ipFamily=family,
+            status=status,
+            total=len(outcomes),
+            succeeded=succeeded,
+            failed=failed,
+            unknown=unknown,
+            notAttempted=not_attempted,
+            items=outcomes,
+            notes=notes,
+        )
+
     async def delete_rule(self, request: DeleteFirewallRuleInput) -> DeleteFirewallRuleOutput:
         """Delete one rule from the IPv4 or IPv6 rule base."""
         template = _IPV6_ITEM if request.ip_family == "ipv6" else _IPV4_ITEM
@@ -608,10 +995,11 @@ def _move_output(request: MoveFirewallRuleInput) -> MoveFirewallRuleOutput:
 
 
 def register_firewall_tools(server: MCPServer[AppContext], *, read_only: bool) -> None:
-    """Register the eight firewall-rule tools on *server*.
+    """Register the nine firewall-rule tools on *server*.
 
-    In read-only mode the two read tools are registered and the six mutation tools
-    (create, update, delete, move, set_enabled, clone) are not: the filter lives in
+    In read-only mode the two read tools are registered and the seven mutation tools
+    (create, update, delete, move, set_enabled, clone, bulk_update) are not: the filter
+    lives in
     :func:`~sophos_firewall_mcp.tools.register_tool`, so a read-only deployment does not
     merely hide them.
     """
@@ -866,3 +1254,48 @@ def register_firewall_tools(server: MCPServer[AppContext], *, read_only: bool) -
     ) -> FirewallRuleOutput:
         require_confirmation(confirmation, action="clone the firewall rule")
         return await FirewallRuleAdapter.from_context(ctx).clone_rule(request)
+
+    @register_tool(
+        server,
+        read_only=read_only,
+        kind=ToolKind.MUTATION,
+        name="firewall_rule_bulk_update",
+        title="Bulk update firewall rules",
+        description=(
+            "Apply a bounded batch of partial firewall-rule updates of one IP family "
+            "(updateFirewallRuleIpv4 or updateFirewallRuleIpv6, selected by the required "
+            "ip_family; JSON Merge Patch). updates holds 1 to 50 items; each item "
+            "identifies one existing rule by id_or_name and accepts the same fields and "
+            "validation as firewall_rule_update: name, description, enabled, action, "
+            "source/destination zones and networks, services_or_groups, user_authentication, "
+            "exclusions, synchronized_security_heartbeat (IPv4 only), security_features, "
+            "email_scanning, qos, log_traffic and schedule. Each item may change a "
+            "different subset; omitted fields keep their persisted value and an explicit "
+            "null removes only the optional members the update operation allows. Rule "
+            "order is not changed: use firewall_rule_move separately. Every target is "
+            "resolved against a bounded read of the rule base before the first write; a "
+            "missing, ambiguous, WAF or duplicated target, or a rule base too large for the "
+            "bounded scan, rejects the whole batch with no writes. The whole batch produces "
+            "at most one confirmation: a batch whose items change only name and/or "
+            "description asks nothing, while any functional field asks once with every "
+            "target and changed field listed. Updates run sequentially and are not atomic: "
+            "on the first failed or unknown write the remaining items are not attempted, "
+            "earlier successful updates remain applied, and nothing is rolled back or "
+            "retried. Returns per-item outcomes (succeeded, failed, unknown or "
+            "not-attempted), counts and an overall status. A new name is limited to 50 "
+            "characters because the Sophos WebUI cannot edit a longer name, although the "
+            "REST API accepts 60."
+        ),
+        annotations=DESTRUCTIVE_ANNOTATIONS,
+        risk=Risk.HIGH,
+    )
+    async def firewall_rule_bulk_update(
+        request: BulkUpdateFirewallRuleInput,
+        confirmation: Annotated[
+            ElicitationResult[DestructiveConfirmation],
+            Resolve(_CONFIRM_FIREWALL_RULE_BULK_UPDATE),
+        ],
+        ctx: Context[AppContext],
+    ) -> FirewallRuleBulkUpdateOutput:
+        require_confirmation(confirmation, action="bulk update the firewall rules")
+        return await FirewallRuleAdapter.from_context(ctx).bulk_update_rule(request)
