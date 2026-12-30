@@ -17,15 +17,19 @@ It is not the Sophos Central Firewall Management API: the only backend is
 `https://<SOPHOS_HOST>:<SOPHOS_PORT>/api/firewall-config/v1` on the appliance itself, authenticated with a
 Bearer API key.
 
-> **0.12.2 is the current release.** It bounds an unanswered high-risk confirmation
-> (`SOPHOS_CONFIRMATION_TIMEOUT`, default `30` s, issue #104): on the legacy handshake a question
-> that is not answered fails closed with a sanitized tool error instead of hanging until the
-> client's call timeout, and on the modern protocol the sealed resume state expires at the same
-> bound. Dispatch and expiry are logged, a timeout leaves a `refused` audit record, and `auto`
-> still bypasses only clients that declared no elicitation — a capable client that never answers
-> is refused. The default catalog is 114 tools / 285,068 bytes (0.12.2 measured 113 tools /
-> 264,942 bytes; the unreleased bulk firewall-rule update adds one composite tool, its
-> input schema and description). **0.12.1** hardened the 0.12.0
+> **0.13.0 is the current release.** It adds `firewall_rule_bulk_update` — one confirmation for
+> a bounded batch of 1–50 full-field rule PATCHes, applied sequentially with per-item outcomes
+> and no rollback or retry (#108) — plus an opt-in read-only `waf` domain with 11 tools (#110),
+> 14 evidence-based audit checks (#111), rule `description` in `firewall_rule_list(view="summary")`
+> (#106), and metadata-only firewall/NAT PATCHes that no longer prompt (#107). The default
+> invocation-rate allowance doubles to 120/minute with a burst of 20 (#109). The default catalog
+> is 114 tools / 285,068 bytes (0.12.2 measured 113 tools / 263,607 bytes). **0.12.2** bounded an
+> unanswered high-risk confirmation (`SOPHOS_CONFIRMATION_TIMEOUT`, default `30` s, issue #104):
+> on the legacy handshake a question that is not answered fails closed with a sanitized tool
+> error instead of hanging until the client's call timeout, and on the modern protocol the sealed
+> resume state expires at the same bound. Dispatch and expiry are logged, a timeout leaves a
+> `refused` audit record, and `auto` still bypasses only clients that declared no elicitation —
+> a capable client that never answers is refused. **0.12.1** hardened the 0.12.0
 > publication with what a live run showed.
 > The appliance **does** store `translatedService`, and an explicit `null` removes it again, so the
 > port-translation path is no longer contract-only; `publish_wan_service` now **reads the created
@@ -73,7 +77,8 @@ Bearer API key.
 > Sophos wire names); 0.5.0 unified every published *input* parameter on snake_case; 0.4.0 was the
 > breaking, REST-only migration: the XML transport, the XML credentials, the raw XML tool, the
 > semantic router and FastEmbed are gone, with no compatibility mode. See
-> [`CHANGELOG.md`](CHANGELOG.md), the [0.12.2 release notes](docs/release/RELEASE-0.12.2.md), the
+> [`CHANGELOG.md`](CHANGELOG.md), the [0.13.0 release notes](docs/release/RELEASE-0.13.0.md), the
+> [0.12.2 release notes](docs/release/RELEASE-0.12.2.md), the
 > [0.12.1 release notes](docs/release/RELEASE-0.12.1.md), the
 > [0.12.0 release notes](docs/release/RELEASE-0.12.0.md), the
 > [0.11.0 release notes](docs/release/RELEASE-0.11.0.md), the
@@ -732,12 +737,12 @@ schemas published (561,387 bytes) and the same 114 tools, arguments and results:
 validates every return value against its output model and returns `structuredContent`. Set
 `SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true` to publish the trimmed schemas again; that mode measures
 **561,387 bytes** (input 219,453 / output 274,495 / descriptions 45,975 / envelope 21,464).
-Measured over 0.11.0, the default catalog grew from 254,434 to 264,942 bytes (+10,508, +4.1%):
-one tool, its description and its input schema, the confirmation-note and summary-view
-`description` sentences, and the audit hygiene checks (the extended check enum and the
-`unusedObjectCoverage` output). The bulk firewall-rule update adds one composite tool, its input
-schema and its description: against 0.12.2 the default catalog grows from 264,942 to 285,068 bytes
-(+20,126, +7.6%) and the schema-published catalog from 539,868 to 561,387 (+21,519, +4.0%).
+Measured over 0.11.0, the default catalog grew from 254,434 to 285,068 bytes (+30,634, +12.0%): the
+0.12.0 publication tool (+8,808), the 0.12.1 read-back sentence (+137), the 0.12.2 confirmation-note
+sentence (+228), the #106 summary-view `description` sentence (+26), the #111 audit hygiene checks
+(+1,309) and the #108 bulk firewall-rule update (+20,126). Against 0.12.2 the default catalog grows
+from 263,607 to 285,068 bytes (+21,461, +8.1%) and the schema-published catalog from 537,593 to
+561,387 (+23,794, +4.4%).
 
 The 0.8.0 catalog trim (still applied when schemas are published) removed **133,883
 bytes (−21.3%)** from the pre-trim baseline measured with the same script (627,848
@@ -1426,6 +1431,16 @@ documented in [`docs/live-evidence/README.md`](docs/live-evidence/README.md).
   access and phase reviews.
 - [Live evidence](docs/live-evidence/) — what was verified against a real appliance, and what was
   deferred with a reason.
+- [Release notes 0.13.0](docs/release/RELEASE-0.13.0.md) — the minor release that adds bulk
+  firewall-rule updates, the opt-in `waf` inventory, the hygiene audit checks, metadata-only
+  update confirmations and the doubled invocation-rate defaults, with its rollback plan and
+  publication checklist.
+- [Release notes 0.12.2](docs/release/RELEASE-0.12.2.md) — the patch release that bounds an
+  unanswered high-risk confirmation, with its rollback plan and publication checklist.
+- [Release notes 0.12.1](docs/release/RELEASE-0.12.1.md) — the patch release that makes the WAN
+  publication read its pair back and records the live hardening results.
+- [Release notes 0.12.0](docs/release/RELEASE-0.12.0.md) — the minor release that publishes a
+  WAN service in one call and adds the `view="order"` rule projection.
 - [Release notes 0.11.0](docs/release/RELEASE-0.11.0.md) — the release that makes `outputSchema`
   opt-in and drops the default catalog from 526,432 to 254,434 bytes, with its rollback plan and
   publication checklist.

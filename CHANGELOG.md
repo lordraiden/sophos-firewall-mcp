@@ -5,23 +5,93 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.13.0] - 2026-12-30
+
+**Minor release: bounded full-field bulk rule updates, an opt-in read-only WAF inventory,
+evidence-based rule/object hygiene checks, metadata-only rule PATCHes without prompting and
+doubled invocation-rate defaults.** Six issues are covered: #106, #107, #108, #109, #110 and
+#111. The default surface grows from 113 to **114 tools** (74 read-only / 40 mutations: 26
+high-risk and 14 normal) and the default catalog from 263,607 to **285,068 bytes** (+21,461,
++8.1%); the opt-in `waf` domain adds 11 read-only tools only when `SOPHOS_TOOL_DOMAINS=waf`. No
+tool is renamed or removed. The full suite is **2075 passed, 203 skipped**.
+
+### Added
+
+- **#106 — rule `description` in `firewall_rule_list(view="summary")`.** `FirewallRuleSummary`
+  now carries the optional `description` for IPv4 and IPv6 rules. A populated description is
+  published verbatim, an empty description (`""`) stays a value, and a missing or `null`
+  description is omitted rather than published as `null`, so "absent" and "empty" remain
+  distinguishable during a rule-quality scan. `view="order"` is unchanged and no new view or
+  `include` option was added; the full and order projections are unchanged.
+- **#108 — `firewall_rule_bulk_update` (full-field batch rule updates with one confirmation).**
+  One call applies 1–50 partial PATCHes of one IP family with the **full field set** of
+  `firewall_rule_update` (JSON Merge Patch, family-specific fields, explicit-null removal only
+  where the single-rule contract allows it). The item models share their field bases with the
+  single-rule update models, so parity is structural. Every target is resolved against a
+  bounded preflight read of the selected rule base (500 rules, 100 per page) before the first
+  write; missing, ambiguous, WAF, duplicate-resolved targets or a truncated scan reject the
+  batch with zero writes. Any functional field produces one untruncated confirmation manifest
+  naming every target, changed field and a compact value summary; an all-metadata batch skips
+  elicitation (`not-required`). Updates run sequentially in request order, never retried, and
+  stop at the first failed or unknown write (remaining items `not-attempted`; earlier successes
+  remain applied). The result reports per-item outcomes, counts and status, states plainly that
+  the batch is not atomic and has no rollback or retry, and the mutation audit record adds a
+  redacted `bulk` object (targets, changed field names, outcomes) without values or bodies.
+  Rule ordering is not part of the batch (use `firewall_rule_move`).
+- **#110 — opt-in read-only `waf` domain (11 tools).** A second opt-in domain,
+  `SOPHOS_TOOL_DOMAINS=waf`, publishes `waf_rule_list`/`waf_rule_get` (WAF rules are the
+  `ruleType: waf` variant of the shared IPv4 firewall rule base; `firewallRulesSkipped` keeps the
+  omitted firewall entries visible and the shared 1-based position is derived over the raw page
+  order), web-server list/get, protection-policy list/get (optional `name` filter),
+  authentication-policy list/get, authentication-template list/get (asset file names only;
+  HTML/base64 content never projected) and the web-authentication settings read. The domain
+  adds nothing to the default catalog; WAF/web-server/authentication mutations and the `/web/*`
+  web-filtering surface are excluded. It is **snapshot-verified only** (no live appliance run
+  was available), recorded in the curated coverage, README and the live-evidence index.
+- **#111 — evidence-based rule and object hygiene audit checks.** `audit_firewall_rules` grows
+  from 7 to 14 non-overlapping checks: `missing-description` and `name-length` (documentation
+  hygiene, not security violations; firewall names against the proven 50-character WebUI edit
+  limit and NAT names against the 60-character API maximum), `unused-in-scanned-domains`
+  (renamed from `unused-object`; scoped to the scanned rules/NAT/groups with a new
+  `unusedObjectCoverage` output naming inspected and known-uninspected domains),
+  `duplicate-address` (canonical type-aware type+value comparison; consolidation candidates
+  only), `duplicate-name` (within one API collection), `address-internal-conflict` (separate
+  check; `notVerifiable` because the projection exposes no `is_internal` field),
+  `duplicate-service` (normalized protocol/port parameters, never names) and
+  `zone-network-alignment` (only with unambiguous stable interface-subnet evidence, accounting
+  for destination NAT; explicit `notVerifiable` otherwise). No `logging-disabled` or
+  `description-too-long` duplicate check was added.
 
 ### Changed
 
-- **Doubled the default invocation-rate allowance (issue #109).**
+- **#107 — metadata-only firewall/NAT updates no longer elicit confirmation.**
+  `firewall_rule_update` and `nat_rule_update` (IPv4 and IPv6) stay `high`-risk tools with
+  their destructive annotation unchanged, but a PATCH whose validated, explicitly supplied
+  fields are only `name` and/or `description` (including `description: null` removal) runs
+  without a question and records `confirmation: "not-required"` in the audit log. Any other
+  field — including a mixed metadata/functional PATCH — still asks; the predicate reads
+  `model_fields_set`, not the rule's state, and is re-evaluated on every MRTR round.
+- **#109 — doubled default invocation-rate allowance.**
   `SOPHOS_INVOCATION_RATE_PER_MINUTE` now defaults to `120` (was `60`) and
-  `SOPHOS_INVOCATION_BURST` to `20` (was `10`). A fresh deployment therefore admits a burst
-  of 20 tool invocations and sustains two invocations per second, so ordinary sequential
-  verification batches are no longer throttled after ten calls. The limiter remains finite,
-  fail-fast and configurable: the existing variables, validation bounds (rate 1–6000, burst
-  1–1000), per-deployment overrides and one-token-per-`tools/call` accounting are unchanged,
-  and `SOPHOS_MAX_CONCURRENCY` (default 4) remains an independent concurrency bound.
-- **Documentation and deployment examples** now state `120`/min and burst `20`: README
-  (configuration table and "Invocation rate and concurrency"), `docs/SECURITY-RATE-POLICY.md`,
-  `.env.example`, and `docker-compose.yml`, which now passes both settings explicitly with the
-  new defaults. Tests pin the defaults, bucket capacity, refill rate, partial refill, concurrent
-  acquisition, rejection text and the Compose/environment defaults.
+  `SOPHOS_INVOCATION_BURST` to `20` (was `10`): a fresh deployment admits a burst of 20 tool
+  invocations and sustains two invocations per second. The limiter remains finite, fail-fast
+  and configurable; validation bounds (rate 1–6000, burst 1–1000), explicit overrides and
+  one-token-per-`tools/call` accounting are unchanged, and `SOPHOS_MAX_CONCURRENCY` (default 4)
+  remains an independent concurrency bound. `docker-compose.yml` now passes both settings
+  explicitly with the new defaults.
+- **Surface and catalog counts.** The default surface is **114 tools** (74 read-only,
+  40 mutations: 26 high-risk — 19 static, 7 argument-conditional — and 14 normal) with 7
+  composites; the firewall domain has 9 tools. The default catalog is **285,068 bytes**
+  (input 219,453 / output 0 / descriptions 45,975 / envelope 19,640), or **561,387 bytes**
+  with `SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true` (output 274,495). The full-schema catalog exceeded
+  the old 543,361-byte budget, so `MEASURED_CATALOG_BYTES` moves deliberately to 561,387 (10%
+  budget 617,525); the 275,000-byte output-slice cap is unchanged. Opt-in surfaces: `waf` only
+  11 tools / 13,045 bytes (35,656 with schemas); `management` only unchanged at 14 / 12,119
+  (29,132); all eight domains 139 tools / 310,026 bytes (625,969 with schemas).
+- **Documentation and generated coverage** updated across README, `docs/CATALOG-SIZE.md`,
+  `docs/SECURITY-RATE-POLICY.md`, `.env.example`, `docker-compose.yml`,
+  `scripts/coverage_curated.yaml` and the regenerated `docs/API-COVERAGE.md`. The curated
+  coverage mapping is now nested per opt-in domain (`management`, `waf`).
 
 ## [0.12.2] - 2026-12-27
 

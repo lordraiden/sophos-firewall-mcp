@@ -243,6 +243,19 @@ The before/after table above is the historical comparison measured on the commit
 output-schema trim (0.8.0); the 0.9.1 catalog was 494,055 bytes after its +36-byte description
 change.
 
+**Release 0.13.0.** The six issues in 0.13.0 are already recorded above: #106 (summary
+description, +26 bytes), #111 (audit hygiene checks), #108 (bulk update, +20,126 bytes default /
++21,519 with schemas) and #110 (opt-in WAF domain, which adds nothing to the default catalog).
+The 0.13.0 release commit changes only the package version and documentation, so the default
+catalog remains **114 tools / 285,068 bytes** and **561,387 bytes** with `--output-schemas`; the
+opt-in `waf` surface is 11 tools / **13,045 bytes** (35,656 with schemas), the opt-in
+`management` surface is unchanged at 14 tools / **12,119 bytes** (29,132 with schemas), and all
+eight domains publish 139 tools / **310,026 bytes** (625,969 with schemas). Against 0.12.2
+(113 tools / 263,607 bytes default, 537,593 with schemas) the default catalog grows by
+**+21,461 bytes (+8.1%)** and the schema-published catalog by **+23,794 bytes (+4.4%)**; the
+per-issue steps are the #106 summary description (+26), the #111 audit checks (+1,309 / +2,249)
+and the #108 bulk update (+20,126 / +21,519).
+
 ## What the trim removes
 
 The SDK derives each tool's `outputSchema` from its return annotation at registration.
