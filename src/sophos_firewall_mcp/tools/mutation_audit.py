@@ -29,6 +29,14 @@ Fields, in this order::
       "outcome": "succeeded"              # "succeeded", "failed" or "refused"
     }
 
+An ordinary call writes exactly those ten fields. A bulk call (a request carrying an
+``updates`` list, currently ``firewall_rule_bulk_update``) adds one optional redacted
+``bulk`` object: ``{"count": N, "items": [{"target": ..., "fields": [...], "outcome": ...}]}``.
+``fields`` are the changed field *names* only and ``outcome`` is one of ``succeeded``,
+``failed``, ``unknown`` or ``not-attempted``; field values, descriptions and request
+bodies are never recorded. A refused, declined or cancelled batch records every item as
+``not-attempted``.
+
 ``target`` is an object identifier and never free text: the request's ``name``, else its
 ``id_or_name``, else its ``id``. ``duration_ms`` is measured around the handler body, so it
 excludes argument validation and the elicitation round trip. ``http_status`` is the status
@@ -81,10 +89,11 @@ import json
 import logging
 import sys
 import time
+from collections.abc import Sequence
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import wraps
-from typing import Any, Awaitable, Callable, Literal
+from typing import Any, Awaitable, Callable, Literal, NamedTuple
 
 from mcp.server.elicitation import (
     AcceptedElicitation,
@@ -99,10 +108,13 @@ from sophos_firewall_mcp.models.common import ConfirmationDisposition
 
 __all__ = [
     "AUDIT_LOGGER_NAME",
+    "BulkAuditItem",
     "Outcome",
     "audited_mutation",
+    "note_bulk_audit",
     "note_confirmation_disposition",
     "record_refused",
+    "take_bulk_audit",
 ]
 
 #: The dedicated logger whose message is one compact JSON line per mutation.
@@ -145,6 +157,63 @@ logger.propagate = False
 _CONFIRMATION_DISPOSITION: ContextVar[ConfirmationDisposition | None] = ContextVar(
     "sophos_confirmation_disposition", default=None
 )
+
+
+class BulkAuditItem(NamedTuple):
+    """One redacted per-item fact of a bulk mutation call.
+
+    ``target`` is the caller-supplied object identifier, ``fields`` are the changed field
+    *names* only and ``outcome`` is one of ``succeeded``, ``failed``, ``unknown`` or
+    ``not-attempted``. No field value, request body or free text is ever carried here.
+    """
+
+    target: str
+    fields: tuple[str, ...]
+    outcome: str
+
+
+#: Per-item progress a bulk handler records as it executes; the audit wrapper takes and
+#: clears it. Like the confirmation disposition it is per task, so concurrent calls do not
+#: share one.
+_BULK_AUDIT: ContextVar[tuple[BulkAuditItem, ...] | None] = ContextVar(
+    "sophos_bulk_audit", default=None
+)
+
+
+def note_bulk_audit(items: Sequence[BulkAuditItem]) -> None:
+    """Record the current per-item evidence of a bulk mutation call."""
+    _BULK_AUDIT.set(tuple(items))
+
+
+def take_bulk_audit() -> tuple[BulkAuditItem, ...] | None:
+    """Return the recorded bulk evidence, if any, and clear it so it cannot be reused."""
+    items = _BULK_AUDIT.get()
+    _BULK_AUDIT.set(None)
+    return items
+
+
+def _bulk_items_of(request: Any) -> tuple[BulkAuditItem, ...] | None:
+    """The default not-attempted evidence of a bulk request, or ``None`` for other calls.
+
+    A bulk request is recognised structurally: its ``updates`` attribute is a non-empty list
+    of item models that each carry an ``id_or_name`` and a ``model_fields_set``. The
+    changed field names are taken from ``model_fields_set`` in model order; values are
+    never read.
+    """
+    updates = getattr(request, "updates", None)
+    if not isinstance(updates, list) or not updates:
+        return None
+    items: list[BulkAuditItem] = []
+    for item in updates:
+        identifier = getattr(item, "id_or_name", None)
+        fields_set = getattr(item, "model_fields_set", None)
+        if not isinstance(identifier, str) or not isinstance(fields_set, (set, frozenset)):
+            return None
+        fields = tuple(
+            name for name in type(item).model_fields if name != "id_or_name" and name in fields_set
+        )
+        items.append(BulkAuditItem(target=identifier, fields=fields, outcome="not-attempted"))
+    return tuple(items)
 
 
 class _JsonlStderrHandler(logging.Handler):
@@ -273,10 +342,17 @@ def _emit(
     ambiguous: bool,
     duration_ms: float,
     outcome: Outcome,
+    bulk_items: Sequence[BulkAuditItem] | None = None,
 ) -> None:
-    """Write one record. The field set is fixed; nothing is copied from the payload."""
+    """Write one record. The field set is fixed; nothing is copied from the payload.
+
+    An ordinary call writes exactly the ten documented fields. A bulk call (a request with
+    an ``updates`` list) additionally carries a redacted ``bulk`` object with the item
+    count and per-item ``target``, changed field ``fields`` and ``outcome`` -- never a
+    field value, request body or description.
+    """
     _ensure_handler()
-    record = {
+    record: dict[str, Any] = {
         "ts": _now(),
         "tool": tool,
         "ip_family": _ip_family_of(request),
@@ -288,6 +364,16 @@ def _emit(
         "duration_ms": duration_ms,
         "outcome": outcome,
     }
+    default_items = _bulk_items_of(request)
+    if default_items is not None:
+        items = tuple(bulk_items) if bulk_items is not None else default_items
+        record["bulk"] = {
+            "count": len(items),
+            "items": [
+                {"target": item.target, "fields": list(item.fields), "outcome": item.outcome}
+                for item in items
+            ],
+        }
     logger.info(json.dumps(record, separators=(",", ":"), ensure_ascii=False))
 
 
@@ -375,6 +461,7 @@ def audited_mutation(
         # Cleared before the handler so a stale status from an earlier call in this task can
         # never be attributed to a call that never got a response.
         reset_last_http_status()
+        take_bulk_audit()
         disposition = take_confirmation_disposition() or _disposition_of(
             kwargs.get(_CONFIRMATION_PARAMETER)
         )
@@ -383,6 +470,7 @@ def audited_mutation(
             result = await fn(**kwargs)
         except BaseException as exc:
             http_status, ambiguous = _failure_facts(exc)
+            bulk_items = take_bulk_audit()
             _emit(
                 tool=tool,
                 risk=risk,
@@ -392,18 +480,30 @@ def audited_mutation(
                 ambiguous=ambiguous,
                 duration_ms=_elapsed_ms(started),
                 outcome="refused" if refused else "failed",
+                bulk_items=bulk_items,
             )
             raise
         stamped = _stamp(result, disposition, gated=risk == "high")
+        bulk_items = take_bulk_audit()
+        default_items = _bulk_items_of(request)
+        if default_items is not None:
+            recorded = bulk_items if bulk_items is not None else default_items
+            all_succeeded = bool(recorded) and all(item.outcome == "succeeded" for item in recorded)
+            outcome: Outcome = "succeeded" if all_succeeded else "failed"
+            ambiguous = any(item.outcome == "unknown" for item in recorded)
+        else:
+            outcome = "succeeded"
+            ambiguous = False
         _emit(
             tool=tool,
             risk=risk,
             request=request,
             confirmation=disposition,
             http_status=LAST_HTTP_STATUS.get(),
-            ambiguous=False,
+            ambiguous=ambiguous,
             duration_ms=_elapsed_ms(started),
-            outcome="succeeded",
+            outcome=outcome,
+            bulk_items=bulk_items,
         )
         return stamped
 

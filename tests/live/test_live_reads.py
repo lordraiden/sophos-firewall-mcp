@@ -5,7 +5,7 @@ test calls the real tool through the real MCP server against the lab appliance a
 the documented envelope (no error, object-rooted structured content). The result of the run
 is recorded in ``docs/live-evidence/phase-3-live-matrix.md``.
 
-Safety: the server is built with ``read_only_mode=True`` (see ``conftest.py``), so the 38
+Safety: the server is built with ``read_only_mode=True`` (see ``conftest.py``), so the 40
 mutation tools are not registered at all. No ``POST``, ``PATCH`` or ``DELETE`` can be sent
 by this module.
 

@@ -3,7 +3,7 @@
 Every HTTP interaction runs against RESPX: no firewall, no network and no real credential.
 The tests prove, per operation, the exact method, path, query, headers, content type, body
 and status handling; they prove the model contract (closed inputs, explicit ``enabled``,
-``position`` and WAF exclusion); and they prove the registry (16 tools, the four mutation
+``position`` and WAF exclusion); and they prove the registry (nine tools, the three mutation
 composites absent in read-only mode, no bulk delete).
 
 The last group cross-checks the models against ``firewall_config_openapi.yaml`` so a typo
@@ -82,6 +82,7 @@ MUTATION_TOOLS = {
     "firewall_rule_set_enabled",
     "firewall_rule_clone",
     "firewall_rule_clone",
+    "firewall_rule_bulk_update",
 }
 
 ALL_TOOLS = READ_TOOLS | MUTATION_TOOLS
@@ -136,6 +137,7 @@ MERGED_TOOLS = {
     "firewall_rule_move",
     "firewall_rule_set_enabled",
     "firewall_rule_clone",
+    "firewall_rule_bulk_update",
 }
 
 
@@ -1778,13 +1780,13 @@ async def test_summary_trims_the_text_block_too(router: Any) -> None:
 # -- Registry, annotations and schemas -------------------------------------------------
 
 
-async def test_write_mode_registers_all_eight_tools() -> None:
+async def test_write_mode_registers_all_nine_tools() -> None:
     server = make_server()
 
     names = {tool.name for tool in await server.list_tools()}
 
     assert names == ALL_TOOLS
-    assert len(names) == 8
+    assert len(names) == 9
 
 
 async def test_read_only_mode_registers_only_the_four_read_tools() -> None:
@@ -1800,7 +1802,8 @@ async def test_no_bulk_delete_tool_is_registered() -> None:
 
     names = {tool.name for tool in await server.list_tools()}
 
-    assert not any("bulk" in name for name in names)
+    assert "firewall_rule_bulk_update" in names
+    assert not any("bulk" in name and "delete" in name for name in names)
     assert not any("group" in name for name in names)
 
 
@@ -1816,6 +1819,7 @@ async def test_every_tool_description_names_its_operation_id() -> None:
         "firewall_rule_move": ("moveFirewallRuleIpv4", "moveFirewallRuleIpv6"),
         "firewall_rule_set_enabled": ("updateFirewallRuleIpv4", "updateFirewallRuleIpv6"),
         "firewall_rule_clone": ("getFirewallRuleIpv4", "getFirewallRuleIpv6"),
+        "firewall_rule_bulk_update": ("updateFirewallRuleIpv4", "updateFirewallRuleIpv6"),
     }
 
     for name, operation_ids in expected.items():
@@ -1852,6 +1856,8 @@ async def test_read_tools_carry_no_write_hints() -> None:
         ("firewall_rule_set_enabled", True, True),
         ("firewall_rule_clone", False, False),
         ("firewall_rule_clone", False, False),
+        ("firewall_rule_bulk_update", True, True),
+        ("firewall_rule_bulk_update", True, True),
     ],
 )
 async def test_mutation_tools_declare_their_risk_and_idempotence(

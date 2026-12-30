@@ -427,7 +427,7 @@ async def test_server_info_description_matches_the_declared_summary():
 
     The description is read from the installed distribution metadata, which lags behind
     ``pyproject.toml`` in a checkout that was never reinstalled: 0.7.0 published "152 typed
-    tools" against 112 registered tools, and the drift test only checked the version. The
+    tools" against the registered tool count, and the drift test only checked the version. The
     server publishes the installed summary verbatim, so the published description must equal
     the declared one exactly.
     """
@@ -1224,8 +1224,8 @@ async def test_every_tool_with_arguments_publishes_them_flat_and_closed():
     ]
 
     assert len(flat) == 97, "the sweep must cover every flat-argument tool"
-    assert len(unions) == 9, "the sweep must cover every union-request tool"
-    assert len(flat) + len(unions) + len(no_argument) == 113
+    assert len(unions) == 10, "the sweep must cover every union-request tool"
+    assert len(flat) + len(unions) + len(no_argument) == 114
     for tool in flat:
         assert tool.input_schema["additionalProperties"] is False, tool.name
         assert "ctx" not in tool.input_schema["properties"], tool.name
@@ -1243,7 +1243,7 @@ async def test_union_request_tools_publish_a_root_union_of_closed_variants():
 
     unions = [tool for tool in tools.values() if _is_union_schema(tool.input_schema)]
 
-    assert len(unions) == 9, "the sweep must cover every union-request tool"
+    assert len(unions) == 10, "the sweep must cover every union-request tool"
     for tool in unions:
         schema = tool.input_schema
         assert schema["type"] == "object", tool.name
@@ -1565,7 +1565,7 @@ async def test_the_surface_resource_states_the_real_api_facts():
     text = (await server.read_resource("sophos://api/surface"))[0].content
 
     assert API_PATH_PREFIX in text
-    for fact in ("384", "700", "145", "107", "113", "74", "39"):
+    for fact in ("384", "700", "145", "107", "114", "74", "40"):
         assert fact in text, f"the surface resource omits {fact}"
     for name in resources_module.COMPOSITE_TOOLS:
         assert f"`{name}`" in text, f"the surface resource omits the composite {name}"
@@ -2003,7 +2003,7 @@ async def test_create_server_honours_the_domain_selection():
         expected.extend(await domain_tool_names(domain))
 
     assert names == expected
-    assert len(names) == 18
+    assert len(names) == 19
 
 
 async def test_a_selection_publishes_nothing_from_an_excluded_domain():
@@ -2013,7 +2013,7 @@ async def test_a_selection_publishes_nothing_from_an_excluded_domain():
     excluded = set(await domain_tool_names("objects")) | set(await domain_tool_names("network"))
 
     assert not names & excluded
-    assert len(names) == 15
+    assert len(names) == 16
 
 
 async def test_create_server_from_env_honours_the_domain_selection():
@@ -2076,14 +2076,15 @@ async def test_the_surface_resource_describes_the_registered_surface():
     text = (await server.read_resource("sophos://api/surface"))[0].content
 
     assert "| Domains enabled in this process | firewall and nat (2 of 6) |" in text
-    assert "| Tools registered in this process | 15 (4 read-only, 11 mutations) |" in text
+    assert "| Tools registered in this process | 16 (4 read-only, 12 mutations) |" in text
     # The catalog facts stay, because they describe the API rather than this process.
     assert "| Operations exposed as tools | 145 |" in text
-    # Only the composites of the enabled domains are listed: the two firewall ones and
+    # Only the composites of the enabled domains are listed: the three firewall ones and
     # the NAT publication are registered, the three audit ones are not.
-    assert "3 composite tools compose audited operations" in text
+    assert "4 composite tools compose audited operations" in text
     assert "`firewall_rule_clone`" in text
     assert "`firewall_rule_set_enabled`" in text
+    assert "`firewall_rule_bulk_update`" in text
     assert "`publish_wan_service`" in text
     for name in ("audit_firewall_rules", "explain_connectivity", "find_object_usage"):
         assert f"`{name}`" not in text
@@ -2094,18 +2095,18 @@ async def test_the_coverage_resource_marks_the_domains_this_process_did_not_enab
     text = (await server.read_resource("sophos://coverage"))[0].content
 
     assert "This process enables 2 of the 6 domains (firewall and nat)" in text
-    assert "15 of the 113 catalog tools (4 read-only, 11 mutations)" in text
+    assert "16 of the 114 catalog tools (4 read-only, 12 mutations)" in text
     assert "The objects, users, network and audit domains are not enabled" in text
     assert "| Addresses and address groups | 48 | 27 (not enabled) | read + write |" in text
-    assert "| Firewall rules | 14 | 8 | read + write |" in text
+    assert "| Firewall rules | 14 | 9 | read + write |" in text
 
 
 async def test_the_read_only_policy_states_the_counts_of_this_process():
     writable = create_server(domain_settings("firewall", "nat"))
     writable_text = (await writable.read_resource("sophos://read-only-policy"))[0].content
 
-    assert "all 15 tools are registered" in writable_text
-    assert "including the 11 mutations" in writable_text
+    assert "all 16 tools are registered" in writable_text
+    assert "including the 12 mutations" in writable_text
     assert "This process enables 2 of the 6 domains (firewall and nat)" in writable_text
 
     read_only = create_server(domain_settings("firewall", "nat", read_only=True))
@@ -2155,7 +2156,7 @@ async def test_the_instructions_name_the_enabled_domains_and_prompts():
 
     assert instructions is not None
     assert "This process enables 2 of the 6 domains (firewall and nat)" in instructions
-    assert "15 of the 113 catalog tools (4 read-only, 11 mutations)" in instructions
+    assert "16 of the 114 catalog tools (4 read-only, 12 mutations)" in instructions
     for name in PROMPT_NAMES:
         assert name not in instructions
 

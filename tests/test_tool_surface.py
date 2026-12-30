@@ -1,12 +1,12 @@
-"""Global surface invariants for the complete 113-tool server (phase-2 review finding 8).
+"""Global surface invariants for the complete 114-tool server (phase-2 review finding 8).
 
 Every other domain test asserts its own subset, so a duplicated, stray or missing tool could
 pass CI unnoticed. These tests build the real server with every domain registered and assert
 the invariants that only the whole surface can prove:
 
 * the registered set is exactly the curated ``tool_map`` (145 operationIds mapped to 107
-  one-to-one tools) plus the six declared composites -- 113 tools with 113 unique names;
-* the full surface declares exactly 38 mutations, and ``SOPHOS_READ_ONLY_MODE`` removes
+  one-to-one tools) plus the seven declared composites -- 114 tools with 114 unique names;
+* the full surface declares exactly 40 mutations, and ``SOPHOS_READ_ONLY_MODE`` removes
   exactly those, leaving 74 read-only tools and zero mutations;
 * every tool publishes an object-rooted output schema, a non-empty input schema and the
   per-tool ``openWorldHint`` verdict from ``OPEN_WORLD_TOOLS`` (closed by default);
@@ -59,11 +59,11 @@ HOST = "fw.example.com"
 KEY = "sfos_test_key_0123456789abcdef"
 
 #: The phase-2 exit-criteria counts (ADR-001 section 10, API-COVERAGE section 4).
-EXPECTED_TOOL_COUNT = 113
+EXPECTED_TOOL_COUNT = 114
 EXPECTED_READ_ONLY_TOOL_COUNT = 74
-EXPECTED_MUTATION_COUNT = 39
+EXPECTED_MUTATION_COUNT = 40
 EXPECTED_TOOL_MAP_COUNT = 145
-EXPECTED_COMPOSITE_COUNT = 6
+EXPECTED_COMPOSITE_COUNT = 7
 
 #: Tools whose operation declares no request parameters: they publish no arguments.
 EXPECTED_NO_ARGUMENT_TOOL_COUNT = 6
@@ -75,13 +75,13 @@ EXPECTED_EMPTY_INPUT_TOOL_COUNT = 7
 
 #: The published input surface, pinned: property occurrences at every depth and the number
 #: of distinct names. A change here means the input schema changed.
-EXPECTED_INPUT_PROPERTY_COUNT = 1341
-EXPECTED_INPUT_PROPERTY_NAME_COUNT = 178
+EXPECTED_INPUT_PROPERTY_COUNT = 1583
+EXPECTED_INPUT_PROPERTY_NAME_COUNT = 179
 
 #: The published output surface, pinned: property occurrences at every depth and the number
 #: of distinct names. A change here means the output schema changed.
-EXPECTED_OUTPUT_PROPERTY_COUNT = 4137
-EXPECTED_OUTPUT_PROPERTY_NAME_COUNT = 472
+EXPECTED_OUTPUT_PROPERTY_COUNT = 4155
+EXPECTED_OUTPUT_PROPERTY_NAME_COUNT = 482
 
 #: The complete mutation surface, pinned tool by tool as
 #: ``(destructiveHint, idempotentHint)``. The table is the contract: a new mutation tool
@@ -109,6 +109,7 @@ EXPECTED_MUTATION_ANNOTATIONS: dict[str, tuple[bool, bool]] = {
     "address_group_update_fqdn": (True, True),
     "address_update": (True, True),
     "address_update_fqdn": (True, True),
+    "firewall_rule_bulk_update": (True, True),
     "firewall_rule_update": (True, True),
     "mac_address_update": (True, True),
     "nat_rule_update": (True, True),
@@ -468,7 +469,7 @@ def test_the_instructions_mention_the_resources_and_prompts() -> None:
 
 
 async def test_every_mutation_publishes_the_pinned_annotation_pair() -> None:
-    """Pin all 38 mutation pairs: a changed hint is a contract change, not a refactor.
+    """Pin all 40 mutation pairs: a changed hint is a contract change, not a refactor.
 
     ``destructiveHint`` is ``false`` only for an operation that adds state; everything that
     replaces, removes or reorders existing state is ``true``. ``idempotentHint`` is
@@ -884,9 +885,9 @@ async def test_every_published_input_property_is_snake_case_at_every_depth() -> 
     digit or underscore. A single lowercase word such as ``from`` or ``to`` is identical
     in both conventions and passes.
 
-    The counts are pinned deliberately. 106 of the 113 tools publish at least one input
-    property (the other 7 declare no parameters), and the walk reaches 1,341 property
-    occurrences over 178 distinct names, at every depth the schema nests. ``view`` (the
+    The counts are pinned deliberately. 107 of the 114 tools publish at least one input
+    property (the other 7 declare no parameters), and the walk reaches 1,583 property
+    occurrences over 179 distinct names, at every depth the schema nests. ``view`` (the
     ``firewall_rule_list`` output selector) accounts for the last occurrence and name. A
     change to any of those numbers means the published input surface changed and must be
     acknowledged here rather than silently shrinking the scan.
@@ -927,7 +928,7 @@ async def test_every_published_output_property_is_camel_case_at_every_depth() ->
     same global test: the per-domain tests only cover the domains that were converted, so
     three audit composites kept publishing snake_case output properties through the whole
     phase and CI stayed green (phase-5 review finding 1). This test walks the published
-    ``outputSchema`` of all 113 tools -- local ``$ref`` targets, array ``items`` and every
+    ``outputSchema`` of all 114 tools -- local ``$ref`` targets, array ``items`` and every
     ``allOf``/``oneOf``/``anyOf`` branch -- so a snake_case name at any depth fails here
     instead of reaching a caller.
 
@@ -935,8 +936,8 @@ async def test_every_published_output_property_is_camel_case_at_every_depth() ->
     letters and digits only -- no underscore and no leading uppercase letter. A single
     lowercase word such as ``name`` or ``kind`` is identical in both conventions and passes.
 
-    The counts are pinned deliberately. All 113 tools publish an object-rooted output
-    schema, and the walk reaches 4,137 property occurrences over 472 distinct names, at
+    The counts are pinned deliberately. All 114 tools publish an object-rooted output
+    schema, and the walk reaches 4,155 property occurrences over 482 distinct names, at
     every depth the schema nests. ``requiresAuthentication`` was the last name before
     issue #111 added ``unusedObjectCoverage`` and its five members (``inspectedDomains``,
     ``notInspectedDomains``, ``objectsInspected``, ``unreferencedCount`` and the shared
@@ -992,7 +993,7 @@ async def test_the_published_surface_carries_no_internal_markers() -> None:
     runs ``tools/list``.
 
     The sweep is deliberately global and strict: it walks the description, the title, the
-    annotations, the input schema and the output schema of all 113 tools plus the server
+    annotations, the input schema and the output schema of all 114 tools plus the server
     instructions, with no allowlist, so a single reintroduced marker fails here instead of
     reaching a caller. The counts are pinned so the scan cannot silently shrink to a subset
     of the surface.
@@ -1026,7 +1027,7 @@ async def test_the_published_surface_carries_no_internal_markers() -> None:
         blobs[f"{tool.name} inputSchema"] = json.dumps(tool.input_schema, sort_keys=True)
         blobs[f"{tool.name} outputSchema"] = json.dumps(tool.output_schema, sort_keys=True)
 
-    # 113 tools x 5 published strings, plus the server instructions.
+    # 114 tools x 5 published strings, plus the server instructions.
     assert len(blobs) == EXPECTED_TOOL_COUNT * 5 + 1
 
     offenders: list[str] = []
@@ -1060,6 +1061,7 @@ DOMAIN_TOOL_NAMES: dict[str, tuple[str, ...]] = {
         "firewall_rule_move",
         "firewall_rule_set_enabled",
         "firewall_rule_clone",
+        "firewall_rule_bulk_update",
     ),
     "nat": (
         "nat_rule_list",
@@ -1216,7 +1218,7 @@ def expected_names(domains: tuple[str, ...]) -> list[str]:
 
 
 def test_the_domain_partition_covers_the_complete_surface() -> None:
-    """The six domains partition the 113 tools: no gap, no overlap, no stray name."""
+    """The six domains partition the 114 tools: no gap, no overlap, no stray name."""
     assert tuple(DOMAIN_TOOL_NAMES) == TOOL_DOMAINS
     assert tuple(DOMAIN_READ_ONLY_COUNTS) == TOOL_DOMAINS
     every = [name for domain in TOOL_DOMAINS for name in DOMAIN_TOOL_NAMES[domain]]
@@ -1226,7 +1228,7 @@ def test_the_domain_partition_covers_the_complete_surface() -> None:
 
 
 async def test_the_unset_setting_publishes_the_complete_surface_in_the_same_order() -> None:
-    """Backward compatibility: no setting means exactly the 113 tools, in the same order."""
+    """Backward compatibility: no setting means exactly the 114 tools, in the same order."""
     server = create_server(make_settings())
     names = [tool.name for tool in await server.list_tools()]
 
@@ -1314,7 +1316,7 @@ async def test_audit_registers_without_any_other_domain() -> None:
 #
 # ``management`` is the one domain outside the default surface: it is read-only and
 # published only when ``SOPHOS_TOOL_DOMAINS`` names it. The partition above therefore stays
-# at six domains and 113 tools, and this section pins the extra surface separately.
+# at six domains and 114 tools, and this section pins the extra surface separately.
 
 #: The exact tools the opt-in management domain registers, in registration order.
 MANAGEMENT_TOOL_NAMES: tuple[str, ...] = (

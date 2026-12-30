@@ -55,7 +55,7 @@ silently inherit the spec default. The surface uses two shared pairs,
 and :data:`DESTRUCTIVE_ANNOTATIONS` for one that replaces, removes or reorders existing
 state (a JSON Merge Patch update, a delete, a move or an enable/disable flip). The two
 hints are independent: ``live_user_disconnect`` is destructive but not idempotent, so it
-declares its own pair. ``tests/test_tool_surface.py`` pins all 38 pairs tool by tool.
+declares its own pair. ``tests/test_tool_surface.py`` pins all 40 pairs tool by tool.
 
 Open-world hint
 ---------------

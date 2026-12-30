@@ -238,7 +238,7 @@ def test_curated_decisions_present(generator: Any, curated: Any) -> None:
 
 def test_scope_change_is_recorded(generator: Any, curated: Any) -> None:
     release_summary = curated["release"]["summary"]
-    for token in ("145", "113", "11"):
+    for token in ("145", "114", "11"):
         assert token in release_summary
     assert "composite" in release_summary
 
@@ -310,6 +310,7 @@ def test_scope_change_is_recorded(generator: Any, curated: Any) -> None:
     assert set(composite) == {
         "firewall_rule_set_enabled",
         "firewall_rule_clone",
+        "firewall_rule_bulk_update",
         "publish_wan_service",
         "audit_firewall_rules",
         "explain_connectivity",
@@ -330,10 +331,16 @@ def test_scope_change_is_recorded(generator: Any, curated: Any) -> None:
         "getFirewallRuleIpv6",
         "createFirewallRuleIpv6",
     ]
+    assert composite["firewall_rule_bulk_update"]["operation_ids"] == [
+        "updateFirewallRuleIpv4",
+        "updateFirewallRuleIpv6",
+    ]
+    assert composite["firewall_rule_bulk_update"]["domain"] == "firewall_rules"
     assert composite["audit_firewall_rules"]["domain"] == "audit"
     assert {name: tool["kind"] for name, tool in composite.items()} == {
         "firewall_rule_set_enabled": "mutation",
         "firewall_rule_clone": "mutation",
+        "firewall_rule_bulk_update": "mutation",
         "publish_wan_service": "mutation",
         "audit_firewall_rules": "read",
         "explain_connectivity": "read",
@@ -467,11 +474,12 @@ def test_document_documents_the_mapping_rule(generator: Any, generated: str) -> 
 
 
 def test_document_records_the_scope_change(generated: str) -> None:
-    assert "145 operations and 113 MCP tools across 11 domains" in generated
-    assert "| **Total** | **145** | **113** |" in generated
+    assert "145 operations and 114 MCP tools across 11 domains" in generated
+    assert "| **Total** | **145** | **114** |" in generated
     for tool in (
         "firewall_rule_set_enabled",
         "firewall_rule_clone",
+        "firewall_rule_bulk_update",
         "publish_wan_service",
         "audit_firewall_rules",
         "explain_connectivity",
@@ -482,6 +490,7 @@ def test_document_records_the_scope_change(generated: str) -> None:
     assert "| Tool | Kind | Domain | Underlying operationIds | Description |" in generated
     assert "`firewall_rule_set_enabled` | `mutation`" in generated
     assert "`firewall_rule_clone` | `mutation`" in generated
+    assert "`firewall_rule_bulk_update` | `mutation`" in generated
     assert "`audit_firewall_rules` | `read`" in generated
     assert "They are read-only" not in generated
     assert "SOPHOS_READ_ONLY_MODE=true" in generated

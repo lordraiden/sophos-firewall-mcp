@@ -382,7 +382,7 @@ async def test_output_schemas_publish_no_property_titles():
     the properties rather than a schema with no titles at all.
     """
     schemas = await _published_output_schemas()
-    assert len(schemas) == 113
+    assert len(schemas) == 114
 
     property_titles = 0
     model_titles = 0
