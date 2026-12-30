@@ -57,6 +57,7 @@ domains:
     caveats:
       - "The contract has no firewall rule groups; do not infer them from other object groups."
       - "The list tools omit WAF items and report `wafRulesSkipped`, so the exclusion is visible rather than silent."
+      - "`firewall_rule_list` takes an output `view`: `summary` is the bounded triage projection (including the rule's `description`, which the API bounds to 255 characters) for scanning a rule base; `order` is the narrow ordering projection (position, name, IP family, enabled and action). A missing description is omitted, never published as null."
       - "`after`/`before` positions require `referenceItem` (semantic validation beyond the literal schema) to avoid a doomed request."
       - "`idOrName` values are rejected when they cannot be one URL path segment (no `/`, `\\`, `..`, `?`, `#`), so the failure is a clear validation error instead of a transport error."
       - "`move` changes rule ordering and is a separate operation (`moveFirewallRuleIpv4/Ipv6`)."

@@ -1136,8 +1136,9 @@ class ListFirewallRulesInput(_ClosedModel):
         description=(
             "Output projection per rule. 'full' (default) returns the complete bounded rule; "
             "'summary' returns only the triage members (id, name, position, ipFamily, "
-            "enabled, action, logTraffic, the zone/network/service references, schedule and "
-            "requiresAuthentication) and is much smaller for scanning a rule base; 'order' "
+            "enabled, description, action, logTraffic, the zone/network/service "
+            "references, schedule and requiresAuthentication) and is much smaller for "
+            "scanning a rule base; 'order' "
             "returns only position, name, ipFamily, enabled and action, which is the "
             "narrowest projection for reading the evaluation order of a whole rule base in "
             "one page. Summary and order are for triage: read the rule before mutating or "
@@ -1531,11 +1532,17 @@ class FirewallRuleSummary(_WireModel):
     """The bounded triage projection of one firewall rule (``view="summary"``).
 
     It carries only what a caller needs to reason about order and coverage before reading
-    the few rules that matter: the identity (``id``, ``name``), the derived position, the
-    applied state and logging flag, and the match references (zones, networks, services
-    and schedule). ``description``, the timestamps, the security posture and the full
-    ``userAuthentication`` object are deliberately absent; ``requiresAuthentication``
-    keeps the one bit of the posture a triage scan needs.
+    the few rules that matter: the identity (``id``, ``name``), the rule's ``description``
+    (bounded by the API contract to 255 characters), the derived position, the applied
+    state and logging flag, and the match references (zones, networks, services and
+    schedule). The timestamps, the security posture and the full ``userAuthentication``
+    object are deliberately absent; ``requiresAuthentication`` keeps the one bit of the
+    posture a triage scan needs.
+
+    ``description`` is optional like every payload member. A populated description is
+    published verbatim and an empty one stays ``""``; a description the appliance did not
+    return is omitted rather than published as ``null``, so "absent" and "empty" remain
+    distinguishable.
 
     ``position`` follows the full projection's contract: it is the 1-based evaluation
     position on an unfiltered list and ``null`` on a filtered list, where the returned
@@ -1560,6 +1567,7 @@ class FirewallRuleSummary(_WireModel):
     )
     ipFamily: Literal["ipv4", "ipv6"]
     enabled: bool | None = None
+    description: str | None = None
     action: FirewallAction | None = None
     logTraffic: bool | None = None
     schedule: ObjectRef | None = None
@@ -1585,6 +1593,7 @@ class FirewallRuleSummary(_WireModel):
             position=rule.position,
             ipFamily=rule.ipFamily,
             enabled=rule.enabled,
+            description=rule.description,
             action=rule.action,
             logTraffic=rule.logTraffic,
             schedule=rule.schedule,
@@ -1610,10 +1619,10 @@ class ListFirewallRuleSummariesOutput(ListFirewallRulesOutput):
     ``pages`` and ``wafRulesSkipped`` keep their shape and the error semantics are
     unchanged -- with the items narrowed to :class:`FirewallRuleSummary`. The tool
     publishes the full page as its output schema: a summary is a strict subset of the full
-    projection (plus the ``requiresAuthentication`` bit the full projection already
-    declares), so a client that validates the summary against the published schema still
-    succeeds. ``None`` is never published, which is what makes the view materially
-    smaller than the full page.
+    projection (including ``description``, plus the ``requiresAuthentication`` bit the
+    full projection already declares), so a client that validates the summary against the
+    published schema still succeeds. ``None`` is never published, which is what makes the
+    view materially smaller than the full page.
     """
 
     items: list[FirewallRuleSummary]  # type: ignore[assignment]

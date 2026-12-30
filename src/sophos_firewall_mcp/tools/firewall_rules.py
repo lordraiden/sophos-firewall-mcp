@@ -42,10 +42,11 @@ Safety decisions encoded here:
   0.9.1 shape. ``None`` means "not returned", never "disabled". Create and update accept the
   members as inputs but do not take ``include``.
 * ``firewall_rule_list`` also takes an output ``view``: ``full`` (the default), ``summary``
-  -- the bounded triage projection that omits the description, timestamps, security
-  posture and exclusions and keeps ``requiresAuthentication`` as a single bit -- or
-  ``order``, the narrow ordering projection (position, name, IP family, enabled and
-  action) that reads the evaluation order of a whole rule base in one page.
+  -- the bounded triage projection that carries the description and match references but
+  omits timestamps, security posture and exclusions, keeping ``requiresAuthentication``
+  as a single bit -- or ``order``, the narrow ordering projection (position, name, IP
+  family, enabled and action) that reads the evaluation order of a whole rule base in
+  one page.
   ``include`` is rejected with ``view="summary"`` or ``view="order"`` before any request:
   the security posture belongs to the full view.
 * PATCH sends only the fields the caller set (``exclude_unset=True``) with the API's
@@ -627,8 +628,9 @@ def register_firewall_tools(server: MCPServer[AppContext], *, read_only: bool) -
             "wafRulesSkipped (always 0 for IPv6, which has no WAF variant). "
             "view selects the projection: 'full' (default) returns the complete bounded "
             "rule; 'summary' returns a small triage projection per rule -- id, name, "
-            "position, ipFamily, enabled, action, logTraffic, the source/destination zone, "
-            "network and service references, schedule and requiresAuthentication -- which "
+            "position, ipFamily, enabled, description, action, logTraffic, the "
+            "source/destination zone, network and service references, schedule and "
+            "requiresAuthentication -- which "
             "is for scanning a rule base; 'order' returns only position, name, ipFamily, "
             "enabled and action, the narrowest projection for reading the evaluation order "
             "of the whole rule base in one page. Read a rule with firewall_rule_get before "

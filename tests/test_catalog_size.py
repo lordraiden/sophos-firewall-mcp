@@ -209,7 +209,9 @@ async def test_the_catalog_stays_within_the_measured_budget() -> None:
     # likely cause of growth, so it gets its own bound. The bound moved from 260,000 to
     # 275,000 in 0.10.0 for the deliberate schema additions of #93 (the opt-in security
     # posture), #94 (the mutation-only ``confirmation`` on the shared gated outputs) and
-    # #98 (``requiresAuthentication`` on the rule projection): 270,051 bytes measured.
+    # #98 (``requiresAuthentication`` on the rule projection). #106 adds ``description``
+    # to the summary projection only, which the full published schema already declares,
+    # so the measured output slice stays at 272,178 bytes.
     assert output_bytes <= 275_000, output_bytes
 
 
