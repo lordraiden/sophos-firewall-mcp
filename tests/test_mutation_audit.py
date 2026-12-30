@@ -423,6 +423,147 @@ async def test_the_argument_conditional_gate_records_not_required(router: Any, a
     assert "s3cr3t-Passw0rd" not in json.dumps(audit[0])
 
 
+# -- Metadata-only firewall/NAT rule updates (issue #107) ------------------------------
+
+#: The IPv4 firewall rule and IPv6 NAT rule used by the metadata-only update records.
+FIREWALL_RULE_PATH = f"{BASE}/firewall/rules/ipv4/allow-lan-to-wan"
+FIREWALL_RULE_PAYLOAD = {
+    "id": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+    "name": "allow-lan-to-wan",
+    "description": "Allow LAN to WAN",
+    "ruleType": "firewall",
+    "enabled": False,
+    "action": "accept",
+}
+NAT_RULE_PATH = f"{BASE}/nat/rules/ipv6/outbound-masq-v6"
+NAT_RULE_PAYLOAD = {
+    "id": "9b2f0c1e-1111-4a2b-8c3d-0305e82c3301",
+    "name": "outbound-masq-v6",
+    "enabled": True,
+}
+
+
+async def test_a_metadata_only_firewall_update_records_not_required(
+    router: Any, audit: Any
+) -> None:
+    """A documentation-only PATCH runs unasked, keeps risk high and records not-required."""
+    route = router.patch(FIREWALL_RULE_PATH).mock(
+        return_value=httpx.Response(200, json={**FIREWALL_RULE_PAYLOAD, "description": "updated"})
+    )
+
+    async with Client(make_server()) as client:
+        result = await client.call_tool(
+            "firewall_rule_update",
+            {
+                "ip_family": "ipv4",
+                "id_or_name": "allow-lan-to-wan",
+                "description": "updated",
+            },
+        )
+
+    assert result.is_error is False, result.content[0].text
+    assert route.call_count == 1
+    assert result.structured_content["confirmation"] == "not-required"
+    assert len(audit) == 1
+    record = audit[0]
+    _assert_documented_fields(record)
+    assert record["tool"] == "firewall_rule_update"
+    assert record["ip_family"] == "ipv4"
+    assert record["target"] == "allow-lan-to-wan"
+    assert record["risk"] == "high"
+    assert record["confirmation"] == "not-required"
+    assert record["http_status"] == 200
+    assert record["outcome"] == "succeeded"
+
+
+async def test_a_metadata_only_nat_update_records_not_required(router: Any, audit: Any) -> None:
+    route = router.patch(NAT_RULE_PATH).mock(
+        return_value=httpx.Response(200, json=NAT_RULE_PAYLOAD)
+    )
+
+    async with Client(make_server()) as client:
+        result = await client.call_tool(
+            "nat_rule_update",
+            {
+                "ip_family": "ipv6",
+                "id_or_name": "outbound-masq-v6",
+                "description": None,
+            },
+        )
+
+    assert result.is_error is False, result.content[0].text
+    assert route.call_count == 1
+    assert json.loads(route.calls.last.request.content) == {"description": None}
+    assert result.structured_content["confirmation"] == "not-required"
+    assert len(audit) == 1
+    record = audit[0]
+    _assert_documented_fields(record)
+    assert record["tool"] == "nat_rule_update"
+    assert record["ip_family"] == "ipv6"
+    assert record["target"] == "outbound-masq-v6"
+    assert record["risk"] == "high"
+    assert record["confirmation"] == "not-required"
+    assert record["outcome"] == "succeeded"
+
+
+async def test_a_functional_rule_update_records_the_accepted_confirmation(
+    router: Any, audit: Any
+) -> None:
+    route = router.patch(FIREWALL_RULE_PATH).mock(
+        return_value=httpx.Response(200, json={**FIREWALL_RULE_PAYLOAD, "enabled": True})
+    )
+
+    async with Client(
+        make_server(), elicitation_callback=_elicitation_callback("accept", True)
+    ) as client:
+        result = await client.call_tool(
+            "firewall_rule_update",
+            {"ip_family": "ipv4", "id_or_name": "allow-lan-to-wan", "enabled": True},
+        )
+
+    assert result.is_error is False, result.content[0].text
+    assert route.call_count == 1
+    assert result.structured_content["confirmation"] == "accepted"
+    assert len(audit) == 1
+    record = audit[0]
+    _assert_documented_fields(record)
+    assert record["tool"] == "firewall_rule_update"
+    assert record["risk"] == "high"
+    assert record["confirmation"] == "accepted"
+    assert record["http_status"] == 200
+    assert record["outcome"] == "succeeded"
+
+
+async def test_a_declined_mixed_update_is_recorded_and_sends_nothing(
+    router: Any, audit: Any
+) -> None:
+    async with Client(
+        make_server(), elicitation_callback=_elicitation_callback("decline")
+    ) as client:
+        result = await client.call_tool(
+            "nat_rule_update",
+            {
+                "ip_family": "ipv4",
+                "id_or_name": "outbound-masq",
+                "description": "documented",
+                "enabled": False,
+            },
+        )
+
+    assert result.is_error is True
+    assert "declined" in result.content[0].text
+    assert router.calls == []
+    assert len(audit) == 1
+    record = audit[0]
+    _assert_documented_fields(record)
+    assert record["tool"] == "nat_rule_update"
+    assert record["target"] == "outbound-masq"
+    assert record["risk"] == "high"
+    assert record["confirmation"] == "declined"
+    assert record["http_status"] is None
+    assert record["outcome"] == "refused"
+
+
 # -- Reads and ungated mutations keep their JSON ---------------------------------------
 
 

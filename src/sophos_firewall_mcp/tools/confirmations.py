@@ -19,6 +19,13 @@ create or clone, access settings on a network-user create). The remaining create
 object no rule references yet, and the deletes remove only objects the appliance does not
 report as referenced, so those are ``normal``.
 
+``firewall_rule_update`` and ``nat_rule_update`` stay ``Risk.HIGH`` tools, but their gate is
+argument-conditional too: a PATCH whose validated model explicitly supplies only the
+documentation fields ``name`` and/or ``description`` asks nothing, while any other supplied
+field (including a mixed metadata/functional PATCH) asks exactly as before. The decision
+reads :attr:`pydantic.BaseModel.model_fields_set`, never the rule's current or final state,
+so it is deterministic on every multi-round-trip round.
+
 The question is delivered on both protocol eras without emulating a server-initiated
 request the negotiated protocol no longer supports:
 
@@ -86,6 +93,7 @@ __all__ = [
     "IRREVERSIBLE_IMPACT",
     "destructive_confirmation",
     "high_risk_confirmation",
+    "is_metadata_only_update",
     "require_confirmation",
 ]
 
@@ -219,6 +227,38 @@ def _confirmation_message(action: str, target: str, impact: str) -> str:
     return f"Confirm: {action} {target}. {impact}"
 
 
+#: Request fields that identify the target instead of describing a change.
+_IDENTITY_REQUEST_FIELDS = frozenset({"id_or_name", "ip_family"})
+
+#: The only fields a firewall-rule or NAT-rule PATCH may supply and remain documentation-only.
+_METADATA_UPDATE_FIELDS = frozenset({"name", "description"})
+
+
+def is_metadata_only_update(request: Any) -> bool:
+    """Whether a validated rule PATCH explicitly supplies only documentation fields.
+
+    The firewall-rule and NAT-rule update models are JSON Merge Patch bodies: a member is
+    sent only when the caller supplied it, and an explicit ``null`` on a removable member
+    (``description``) is a supplied removal. The decision therefore reads the validated
+    model's :attr:`~pydantic.BaseModel.model_fields_set` -- the fields the caller actually
+    supplied, keyed by field name regardless of input alias -- and never the rule's current
+    or final state. ``name`` and ``description`` are documentation only: they do not alter
+    traffic matching, rule enablement/order, zones, services, security features or NAT
+    translation.
+
+    The target identifier (``id_or_name``) and family discriminator (``ip_family``) are
+    not changes. An empty PATCH supplies no change at all and is not metadata-only: it keeps
+    the existing gate behaviour and is rejected by the adapter with no write. A request
+    without a ``model_fields_set`` set (for example a stub in a test) is also not
+    metadata-only, so an unexpected request shape fails safe and asks.
+    """
+    fields_set = getattr(request, "model_fields_set", None)
+    if not isinstance(fields_set, (set, frozenset)):
+        return False
+    changed = set(fields_set) - _IDENTITY_REQUEST_FIELDS
+    return bool(changed) and changed <= _METADATA_UPDATE_FIELDS
+
+
 def high_risk_confirmation(
     action: str,
     target: Callable[[Any], str],
@@ -261,12 +301,15 @@ def high_risk_confirmation(
         impact: The operational consequence shown after the target. Pass a callable when
             the consequence depends on the arguments, e.g. the enable/disable flip. The
             default is the delete sentence, "This is irreversible and cannot be undone."
-        when: Argument-dependent predicate for the three creates whose effect is decided
-            by the request. When it returns false the change is not immediately effective
-            (a rule created disabled, an account created without access settings), so the
-            resolver returns an accepted outcome without asking. The predicate must depend
-            only on the validated request: the resolver is re-run on every MRTR round and
-            must reach the same decision for the same arguments.
+        when: Argument-dependent predicate for the gates whose confirmation is decided by
+            the request (the conditional creates, ``publish_wan_service`` and the
+            metadata-only firewall/NAT updates). When it returns false the change is not
+            immediately effective (a rule created disabled, an account created without
+            access settings, a rule PATCH supplying only ``name``/``description``), so the
+            resolver returns an accepted outcome without asking and notes the
+            ``not-required`` disposition. The predicate must depend only on the validated
+            request: the resolver is re-run on every MRTR round and must reach the same
+            decision for the same arguments.
 
     Returns:
         An async resolver taking the tool's ``request`` argument and the SDK context.

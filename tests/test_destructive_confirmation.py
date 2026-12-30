@@ -30,6 +30,7 @@ Two layers are covered:
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from typing import Any
@@ -989,6 +990,441 @@ async def test_concurrent_reuse_of_one_state_permits_at_most_one_execution(
     assert len(rejections) == 1, results
     assert rejections[0].code == types.INVALID_PARAMS
     assert route.call_count == 1
+
+
+# -- Metadata-only firewall/NAT rule updates (issue #107) ------------------------------
+
+#: The four rule-update targets, their PATCH path and a valid response payload.
+_UPDATE_PATHS: dict[tuple[str, str], str] = {
+    ("firewall", "ipv4"): f"{BASE}/firewall/rules/ipv4/allow-lan-to-wan",
+    ("firewall", "ipv6"): f"{BASE}/firewall/rules/ipv6/allow-lan-to-wan-v6",
+    ("nat", "ipv4"): f"{BASE}/nat/rules/ipv4/outbound-masq",
+    ("nat", "ipv6"): f"{BASE}/nat/rules/ipv6/outbound-masq-v6",
+}
+
+_UPDATE_TARGETS: dict[tuple[str, str], str] = {
+    ("firewall", "ipv4"): "allow-lan-to-wan",
+    ("firewall", "ipv6"): "allow-lan-to-wan-v6",
+    ("nat", "ipv4"): "outbound-masq",
+    ("nat", "ipv6"): "outbound-masq-v6",
+}
+
+_UPDATE_TOOLS: dict[str, str] = {
+    "firewall": "firewall_rule_update",
+    "nat": "nat_rule_update",
+}
+
+_UPDATE_PAYLOADS: dict[tuple[str, str], dict[str, Any]] = {
+    ("firewall", "ipv4"): {
+        "id": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+        "name": "allow-lan-to-wan",
+        "description": "Allow LAN to WAN",
+        "ruleType": "firewall",
+        "enabled": False,
+        "action": "accept",
+    },
+    ("firewall", "ipv6"): {
+        "id": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+        "name": "allow-lan-to-wan-v6",
+        "description": "Allow LAN to WAN over IPv6",
+        "ruleType": "firewall",
+        "enabled": False,
+        "action": "accept",
+    },
+    ("nat", "ipv4"): {
+        "id": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+        "name": "outbound-masq",
+        "description": "Masquerade outbound traffic on WAN.",
+        "enabled": True,
+    },
+    ("nat", "ipv6"): {
+        "id": "9b2f0c1e-1111-4a2b-8c3d-0305e82c3301",
+        "name": "outbound-masq-v6",
+        "enabled": True,
+    },
+}
+
+#: Documentation-only PATCH bodies. Explicit ``description: null`` is a supplied removal.
+_METADATA_ONLY_PATCHES: list[dict[str, Any]] = [
+    pytest.param({"name": "renamed"}, id="name-only"),
+    pytest.param({"description": "documented"}, id="description-only"),
+    pytest.param({"name": "renamed", "description": "documented"}, id="name-and-description"),
+    pytest.param({"description": None}, id="description-null-removal"),
+]
+
+_UPDATE_TARGETS_MATRIX = [
+    pytest.param("firewall", "ipv4", id="firewall-ipv4"),
+    pytest.param("firewall", "ipv6", id="firewall-ipv6"),
+    pytest.param("nat", "ipv4", id="nat-ipv4"),
+    pytest.param("nat", "ipv6", id="nat-ipv6"),
+]
+
+_PROTOCOL_MODES = ["legacy", "2026-07-28"]
+
+
+def _update_args(tool_key: str, family: str, patch: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "ip_family": family,
+        "id_or_name": _UPDATE_TARGETS[(tool_key, family)],
+        **patch,
+    }
+
+
+@pytest.mark.parametrize("mode", _PROTOCOL_MODES)
+@pytest.mark.parametrize("tool_key,family", _UPDATE_TARGETS_MATRIX)
+@pytest.mark.parametrize("patch", _METADATA_ONLY_PATCHES)
+async def test_a_metadata_only_rule_update_does_not_elicit(
+    router: Any,
+    mode: str,
+    tool_key: str,
+    family: str,
+    patch: dict[str, Any],
+) -> None:
+    """A name/description-only PATCH asks nothing on either protocol era."""
+    route = router.patch(_UPDATE_PATHS[(tool_key, family)]).mock(
+        return_value=httpx.Response(200, json=_UPDATE_PAYLOADS[(tool_key, family)])
+    )
+    asked: list[str] = []
+
+    async with Client(
+        make_server(),
+        mode=mode,
+        elicitation_callback=_elicitation_callback("decline", seen=asked),
+    ) as client:
+        result = await client.call_tool(
+            _UPDATE_TOOLS[tool_key], _update_args(tool_key, family, patch)
+        )
+
+    assert result.is_error is False, result.content[0].text
+    assert asked == []
+    assert route.call_count == 1
+    assert route.calls.last.request.method == "PATCH"
+    assert json.loads(route.calls.last.request.content) == patch
+    assert result.structured_content["confirmation"] == "not-required"
+
+
+@pytest.mark.parametrize("mode", _PROTOCOL_MODES)
+@pytest.mark.parametrize(
+    "tool_key,family",
+    [
+        pytest.param("firewall", "ipv4", id="firewall-ipv4"),
+        pytest.param("nat", "ipv6", id="nat-ipv6"),
+    ],
+)
+async def test_a_metadata_only_update_succeeds_without_elicitation_capability(
+    router: Any, mode: str, tool_key: str, family: str
+) -> None:
+    """The skip happens before the capability check, so required mode cannot refuse it."""
+    route = router.patch(_UPDATE_PATHS[(tool_key, family)]).mock(
+        return_value=httpx.Response(200, json=_UPDATE_PAYLOADS[(tool_key, family)])
+    )
+
+    async with Client(make_server(), mode=mode) as client:
+        result = await client.call_tool(
+            _UPDATE_TOOLS[tool_key],
+            _update_args(tool_key, family, {"description": "documented"}),
+        )
+
+    assert result.is_error is False, result.content[0].text
+    assert route.call_count == 1
+    assert result.structured_content["confirmation"] == "not-required"
+
+
+@pytest.mark.parametrize("tool_key,family", _UPDATE_TARGETS_MATRIX)
+async def test_a_modern_metadata_only_update_is_a_call_result_not_input_required(
+    router: Any, tool_key: str, family: str
+) -> None:
+    """The first modern round must execute the handler, not return InputRequiredResult."""
+    route = router.patch(_UPDATE_PATHS[(tool_key, family)]).mock(
+        return_value=httpx.Response(200, json=_UPDATE_PAYLOADS[(tool_key, family)])
+    )
+
+    async with Client(make_server(), mode="2026-07-28") as client:
+        result = await client.session.call_tool(
+            _UPDATE_TOOLS[tool_key],
+            _update_args(tool_key, family, {"description": "documented"}),
+            allow_input_required=True,
+        )
+
+    assert isinstance(result, types.CallToolResult)
+    assert result.is_error is False, result.content[0].text
+    assert route.call_count == 1
+    assert result.structured_content["confirmation"] == "not-required"
+
+
+#: Functional-only and mixed metadata/functional PATCH bodies, with their wire body.
+_NON_METADATA_UPDATES = [
+    pytest.param(
+        "firewall",
+        "ipv4",
+        {"enabled": True},
+        {"enabled": True},
+        id="firewall-ipv4-enabled",
+    ),
+    pytest.param(
+        "firewall",
+        "ipv4",
+        {"name": "renamed", "enabled": True},
+        {"name": "renamed", "enabled": True},
+        id="firewall-ipv4-mixed-name-enabled",
+    ),
+    pytest.param(
+        "firewall",
+        "ipv4",
+        {"description": "documented", "action": "drop"},
+        {"description": "documented", "action": "drop"},
+        id="firewall-ipv4-mixed-description-action",
+    ),
+    pytest.param(
+        "firewall",
+        "ipv6",
+        {"services_or_groups": {"any": True}},
+        {"servicesOrGroups": {"any": True}},
+        id="firewall-ipv6-services",
+    ),
+    pytest.param(
+        "firewall",
+        "ipv6",
+        {"description": "documented", "services_or_groups": {"any": True}},
+        {"description": "documented", "servicesOrGroups": {"any": True}},
+        id="firewall-ipv6-mixed-description-services",
+    ),
+    pytest.param(
+        "nat",
+        "ipv4",
+        {"enabled": False},
+        {"enabled": False},
+        id="nat-ipv4-enabled",
+    ),
+    pytest.param(
+        "nat",
+        "ipv4",
+        {"name": "renamed", "enabled": False},
+        {"name": "renamed", "enabled": False},
+        id="nat-ipv4-mixed-name-enabled",
+    ),
+    pytest.param(
+        "nat",
+        "ipv4",
+        {"description": "documented", "translated_source": {"masq": True}},
+        {"description": "documented", "translatedSource": {"masq": True}},
+        id="nat-ipv4-mixed-description-translation",
+    ),
+    pytest.param(
+        "nat",
+        "ipv6",
+        {"original_services_or_groups": {"any": True}},
+        {"originalServicesOrGroups": {"any": True}},
+        id="nat-ipv6-services",
+    ),
+    pytest.param(
+        "nat",
+        "ipv6",
+        {"name": "renamed", "enabled": False},
+        {"name": "renamed", "enabled": False},
+        id="nat-ipv6-mixed-name-enabled",
+    ),
+]
+
+
+@pytest.mark.parametrize("mode", _PROTOCOL_MODES)
+@pytest.mark.parametrize(
+    "tool_key,family,patch,expected_body",
+    _NON_METADATA_UPDATES,
+)
+async def test_a_functional_or_mixed_update_still_asks_and_a_decline_sends_nothing(
+    router: Any,
+    mode: str,
+    tool_key: str,
+    family: str,
+    patch: dict[str, Any],
+    expected_body: dict[str, Any],
+) -> None:
+    asked: list[str] = []
+
+    async with Client(
+        make_server(),
+        mode=mode,
+        elicitation_callback=_elicitation_callback("decline", seen=asked),
+    ) as client:
+        result = await client.call_tool(
+            _UPDATE_TOOLS[tool_key], _update_args(tool_key, family, patch)
+        )
+
+    assert result.is_error is True
+    assert "declined" in result.content[0].text
+    assert len(asked) == 1
+    target = _UPDATE_TARGETS[(tool_key, family)]
+    action = "update the firewall rule" if tool_key == "firewall" else "update the NAT rule"
+    impact = (
+        "active rule base immediately"
+        if tool_key == "firewall"
+        else "active NAT matching immediately"
+    )
+    assert f"Confirm: {action} '{target}' in the {family} " in asked[0]
+    assert impact in asked[0]
+    assert router.calls == []
+
+
+@pytest.mark.parametrize("mode", _PROTOCOL_MODES)
+@pytest.mark.parametrize("tool_key", ["firewall", "nat"])
+async def test_a_cancelled_mixed_update_sends_nothing(
+    router: Any, mode: str, tool_key: str
+) -> None:
+    patch = (
+        {"name": "renamed", "enabled": True}
+        if tool_key == "firewall"
+        else {"name": "renamed", "enabled": False}
+    )
+    asked: list[str] = []
+
+    async with Client(
+        make_server(),
+        mode=mode,
+        elicitation_callback=_elicitation_callback("cancel", seen=asked),
+    ) as client:
+        result = await client.call_tool(
+            _UPDATE_TOOLS[tool_key], _update_args(tool_key, "ipv4", patch)
+        )
+
+    assert result.is_error is True
+    assert "cancelled" in result.content[0].text
+    assert len(asked) == 1
+    assert router.calls == []
+
+
+_ACCEPTED_UPDATES = [
+    pytest.param(
+        "firewall",
+        "ipv4",
+        {"name": "renamed", "enabled": True},
+        {"name": "renamed", "enabled": True},
+        id="firewall-ipv4-mixed",
+    ),
+    pytest.param(
+        "firewall",
+        "ipv6",
+        {"description": "documented", "services_or_groups": {"any": True}},
+        {"description": "documented", "servicesOrGroups": {"any": True}},
+        id="firewall-ipv6-mixed",
+    ),
+    pytest.param(
+        "nat",
+        "ipv4",
+        {"name": "renamed", "enabled": False},
+        {"name": "renamed", "enabled": False},
+        id="nat-ipv4-mixed",
+    ),
+    pytest.param(
+        "nat",
+        "ipv6",
+        {"description": "documented", "translated_source": {"masq": True}},
+        {"description": "documented", "translatedSource": {"masq": True}},
+        id="nat-ipv6-mixed",
+    ),
+]
+
+
+@pytest.mark.parametrize("mode", _PROTOCOL_MODES)
+@pytest.mark.parametrize(
+    "tool_key,family,patch,expected_body",
+    _ACCEPTED_UPDATES,
+)
+async def test_an_accepted_functional_or_mixed_update_performs_the_patch(
+    router: Any,
+    mode: str,
+    tool_key: str,
+    family: str,
+    patch: dict[str, Any],
+    expected_body: dict[str, Any],
+) -> None:
+    route = router.patch(_UPDATE_PATHS[(tool_key, family)]).mock(
+        return_value=httpx.Response(200, json=_UPDATE_PAYLOADS[(tool_key, family)])
+    )
+    asked: list[str] = []
+
+    async with Client(
+        make_server(),
+        mode=mode,
+        elicitation_callback=_elicitation_callback("accept", confirm=True, seen=asked),
+    ) as client:
+        result = await client.call_tool(
+            _UPDATE_TOOLS[tool_key], _update_args(tool_key, family, patch)
+        )
+
+    assert result.is_error is False, result.content[0].text
+    assert len(asked) == 1
+    assert route.call_count == 1
+    assert route.calls.last.request.method == "PATCH"
+    assert json.loads(route.calls.last.request.content) == expected_body
+    assert result.structured_content["confirmation"] == "accepted"
+
+
+async def test_a_modern_mixed_update_resume_is_bound_to_the_patch_and_single_use(
+    router: Any,
+) -> None:
+    """#107: the resumed high-risk update keeps the sealed-state bindings."""
+    tool = _UPDATE_TOOLS["firewall"]
+    args = {
+        "ip_family": "ipv4",
+        "id_or_name": "allow-lan-to-wan",
+        "name": "renamed",
+        "enabled": True,
+    }
+    route = router.patch(_UPDATE_PATHS[("firewall", "ipv4")]).mock(
+        return_value=httpx.Response(200, json=_UPDATE_PAYLOADS[("firewall", "ipv4")])
+    )
+
+    async with Client(
+        make_server(),
+        mode="2026-07-28",
+        elicitation_callback=_elicitation_callback("accept", confirm=True),
+    ) as client:
+        first = await client.session.call_tool(tool, args, allow_input_required=True)
+        assert isinstance(first, types.InputRequiredResult)
+        assert route.call_count == 0
+        key = next(iter(first.input_requests or {}))
+        answer = types.ElicitResult(action="accept", content={"confirm": True})
+
+        # A different PATCH cannot reuse the sealed state.
+        with pytest.raises(MCPError) as rejected:
+            await client.session.call_tool(
+                tool,
+                {**args, "enabled": False},
+                allow_input_required=True,
+                input_responses={key: answer},
+                request_state=first.request_state,
+            )
+        assert rejected.value.code == types.INVALID_PARAMS
+        assert route.call_count == 0
+
+        resumed = await client.session.call_tool(
+            tool,
+            args,
+            allow_input_required=True,
+            input_responses={key: answer},
+            request_state=first.request_state,
+        )
+        assert isinstance(resumed, types.CallToolResult)
+        assert resumed.is_error is False, resumed.content[0].text
+        assert route.call_count == 1
+        assert json.loads(route.calls.last.request.content) == {
+            "name": "renamed",
+            "enabled": True,
+        }
+
+        # The same sealed state is single-use.
+        with pytest.raises(MCPError) as replayed:
+            await client.session.call_tool(
+                tool,
+                args,
+                allow_input_required=True,
+                input_responses={key: answer},
+                request_state=first.request_state,
+            )
+        assert replayed.value.code == types.INVALID_PARAMS
+        assert "already used" in str(replayed.value)
+        assert route.call_count == 1
 
 
 # -- Surface invariants ----------------------------------------------------------------
