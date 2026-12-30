@@ -16,28 +16,33 @@ version: 1
 release:
   phase: "Phase 2 (#27-#31, #35)"
   summary: >-
-    145 operations and 114 MCP tools across 11 domains: firewall rules, NAT
-    rules, addresses and address groups, services and service groups,
-    authentication users, live users, read-only IPsec/SSL VPN, network
-    architecture (read-only plus VLAN-only interface writes), two read-only
-    status endpoints, and three read-only audit/composite tools. The 114 tools
-    are 107 one-to-one tools plus 7 composite tools -- including the WAN
-    service publication that creates a DNAT rule and its admitting firewall
-    rule together and the bulk firewall-rule update that applies 1-50 partial
-    rule updates of one IP family with one confirmation; the IPv4/IPv6 pairs share
-    one tool each and the required `ip_family` argument selects the family.
-    One further domain, `management`, is opt-in and read-only: 14 tools over
-    20 management-plane reads, published only when
-    `SOPHOS_TOOL_DOMAINS=management`, so the default totals stay at 145
-    operations / 114 tools / 11 domains.
+    145 operations and 114 MCP tools across 11 default domains: firewall
+    rules, NAT rules, addresses and address groups, services and service
+    groups, authentication users, live users, read-only IPsec/SSL VPN,
+    network architecture (read-only plus VLAN-only interface writes), two
+    read-only status endpoints, and three read-only audit/composite tools.
+    The 114 tools are 107 one-to-one tools plus 7 composite tools --
+    including the WAN service publication that creates a DNAT rule and its
+    admitting firewall rule together and the bulk firewall-rule update that
+    applies 1-50 partial rule updates of one IP family with one confirmation;
+    the IPv4/IPv6 pairs share one tool each and the required `ip_family`
+    argument selects the family. Two further domains are opt-in and
+    read-only: `management` (14 tools over 20 management-plane reads) and
+    `waf` (11 tools: 9 one-to-one reads over 9 WAF, web-server,
+    authentication and web-settings operations plus 2 composite WAF-rule
+    tools over the existing IPv4 firewall-rule operations; the WAF domain now
+    has tools, so the tool-bearing domain count is 12 with `waf` enabled).
+    Both are published only when `SOPHOS_TOOL_DOMAINS` names them, so the
+    default totals stay at 145 operations / 114 tools / 11 default domains.
   rule: >-
     An operation is part of the default surface only when it appears in
-    `tool_map`. A second tier covers the opt-in `management` domain in
-    `opt_in_tool_map`: those operations have real read-only tools but are not
-    published by default, so they are rendered as covered (opt-in) and do not
-    count toward the default totals. Composite tools reuse audited operations
-    and add no new Sophos endpoint. Every other operation is listed with an
-    explicit exclusion reason. Bulk delete is excluded everywhere.
+    `tool_map`. A second tier covers the opt-in `management` and `waf`
+    domains in the per-domain `opt_in_tool_map`: those operations have real
+    read-only tools but are not published by default, so they are rendered as
+    covered (opt-in) and do not count toward the default totals. Composite
+    tools reuse audited operations and add no new Sophos endpoint. Every
+    other operation is listed with an explicit exclusion reason. Bulk delete
+    is excluded everywhere.
 
 # ---------------------------------------------------------------------------
 # Domain sections, in the canonical order used by the generated document.
@@ -59,7 +64,7 @@ domains:
       - "WAF rule variant (`ruleType: waf`): create/update schemas are discriminated by `ruleType`; v1 tools accept only `ruleType: firewall` (PLAN §4; #27)."
     caveats:
       - "The contract has no firewall rule groups; do not infer them from other object groups."
-      - "The list tools omit WAF items and report `wafRulesSkipped`, so the exclusion is visible rather than silent."
+      - "The list tools omit WAF items and report `wafRulesSkipped`, so the exclusion is visible rather than silent. The opt-in `waf` domain adds read-only `waf_rule_list`/`waf_rule_get` projections over the same shared IPv4 rule base; the default firewall tools are unchanged."
       - "`firewall_rule_list` takes an output `view`: `summary` is the bounded triage projection (including the rule's `description`, which the API bounds to 255 characters) for scanning a rule base; `order` is the narrow ordering projection (position, name, IP family, enabled and action). A missing description is omitted, never published as null."
       - "`after`/`before` positions require `referenceItem` (semantic validation beyond the literal schema) to avoid a doomed request."
       - "`idOrName` values are rejected when they cannot be one URL path segment (no `/`, `\\`, `..`, `?`, `#`), so the failure is a clear validation error instead of a transport error."
@@ -208,6 +213,29 @@ domains:
       - "`zone-network-alignment` emits a finding only when the available interface, zone and network evidence proves a mismatch, accounts for destination NAT, and reports FQDNs, dynamic or incomplete interface data, unresolved groups and unresolved NAT as `notVerifiable`."
       - "MAC address objects are a separate collection and are not part of the audit's address inventory; duplicate-address and duplicate-name cover the IPv4/IPv6/FQDN address and address-group collections, services and service groups."
     default_exclusion: "Not in the v1 first-release scope; classified for later phases (PLAN §4)."
+
+  waf:
+    title: "WAF"
+    v1_scope: >-
+      Read-only opt-in inventory (#110): WAF rule list/get over the shared IPv4
+      firewall rule base (`ruleType: waf`), web servers, protection policies,
+      authentication policies, authentication templates and the web
+      authentication settings. Published only when `SOPHOS_TOOL_DOMAINS=waf`
+      (or combined with other domains); no WAF, web-server or authentication
+      mutation is exposed.
+    exclusions:
+      - "All WAF, web-server, protection-policy, authentication-policy and authentication-template mutations (create/update/delete and bulk delete): out of scope for this read-only inventory; track separately after read coverage is proven and risk/confirmation/audit contracts are designed (#110)."
+      - "`updateWebAuthenticationSettings` (`PATCH /authentication/web-settings`): read-only inventory exposes the GET only (#110)."
+      - "The broader `/web/*` web-filtering surface (categories, content filters, exceptions, policies, scan settings, URL groups, activities, notifications): excluded; it requires a separate scope decision and is not included merely because it shares a product prefix (#110)."
+    caveats:
+      - "Snapshot-only verification: the WAF operations were audited against the checked-in `firewall_config_openapi.yaml`; no live appliance run was available for this issue, so no live behaviour is claimed. A live run must record evidence in `docs/live-evidence/` before any firmware-specific behaviour is relied on."
+      - "There is no `/waf/rules` endpoint: WAF rules live in the shared IPv4 firewall rule base (`getAllFirewallRulesIpv4` items `oneOf` `FirewallRuleIpv4Firewall`/`FirewallRuleIpv4Waf` discriminated by `ruleType`, and `getFirewallRuleIpv4` returns the same `oneOf`). IPv6 has no WAF variant."
+      - "`firewall_rule_list` keeps its contract unchanged: it omits WAF items and reports `wafRulesSkipped`. `waf_rule_list` projects the WAF variant from the same collection, counts omitted firewall entries in `firewallRulesSkipped`, and derives the shared 1-based IPv4 evaluation position on an unfiltered list (counting both variants); a filtered list and `waf_rule_get` report `position: null`. `waf_rule_get` rejects a firewall rule with a sanitized error."
+      - "All response projections are bounded typed models (`models/waf.py`): unknown members are ignored rather than echoed, an unexpected enum value is preserved as text, a missing optional member is `null` (an absent list is `[]`) rather than a contract default invented on the appliance's behalf, and an unrecognised `oneOf` variant yields explicit nulls with a derived `mode: null` instead of failing the page. A malformed response becomes a sanitized tool error."
+      - "Authentication templates return asset `fileName` references only: the request's write-only `fileContent` (HTML/base64) is not declared by any output model and never reaches a tool result."
+      - "`getWebAuthenticationSettings` is `GET /authentication/web-settings` (not under `/waf/`). Its response always carries `openWebpageInNewWindow`, `redirectToRequestedUrl`, `customUrl`, `dataTransferThreshold` and `inactivityTimeout`; the appliance applies them only when `displayWebpage` or `logoutUserSetting: inactive` holds the qualifying value, and the projection preserves the returned values as reported."
+      - "WAF/web-server/protection-policy/authentication-policy/template list operations declare `page`/`pageSize`/`pageTotal` (no declared maximum; the server validates 1-100). `listProtectionPolicies` also declares an optional `name` filter (max 60 characters, no comma). `idOrName` path parameters use `sfos-object-name-or-id` (max 64; the firewall rule path max 60)."
+    default_exclusion: "Not in the default surface: WAF inventory is opt-in and read-only (#110)."
 
   admin_system:
     title: "Administration and system"
@@ -418,53 +446,75 @@ tool_notes:
   getCellularWanStatus: "read-only status; not a general firewall health check"
 
 # ---------------------------------------------------------------------------
-# Opt-in, read-only domain. Its operations are covered by real tools but are
+# Opt-in, read-only domains. Their operations are covered by real tools but are
 # not published by default, so they stay out of the 145-operation / 114-tool
-# totals and are rendered in their own generated section. Add an operation
-# here only after its tool exists in the opt-in domain module; the generator
-# supports exactly one opt-in domain until a second one needs a per-domain
-# operation mapping.
+# totals and are rendered in their own generated section. The mapping is
+# nested per opt-in domain; add an operation here only after its tool exists
+# in the opt-in domain module.
 # ---------------------------------------------------------------------------
 opt_in_domains:
   - management
+  - waf
 
 opt_in_tool_map:
-  getAllAclExceptionRulesIpv4: acl_exception_list
-  getAllAclExceptionRulesIpv6: acl_exception_list
-  getAclExceptionRuleIpv4: acl_exception_get
-  getAclExceptionRuleIpv6: acl_exception_get
-  getAPIConfig: api_settings_get
-  getSupportAccessSetting: support_access_get
-  getAdministrators: administrators_list
-  listAccessProfiles: access_profiles_list
-  listAccessPermissions: access_permissions_list
-  getLoginSecuritySettings: login_security_get
-  getOtpSettings: mfa_settings_get
-  listSecurityUpdates: security_updates_list
-  getPatternSettings: pattern_updates_get
-  getLogSettings: log_destinations_list
-  getSyslogServers: log_destinations_list
-  getLogViewerLogComponents: log_destinations_list
-  getCentralFirewallReportingLogComponents: log_destinations_list
-  getAttacks: dos_attack_summary_get
-  getAttacksByFlood: dos_attack_summary_get
-  getAllPolicies: dos_policies_list
+  management:
+    getAllAclExceptionRulesIpv4: acl_exception_list
+    getAllAclExceptionRulesIpv6: acl_exception_list
+    getAclExceptionRuleIpv4: acl_exception_get
+    getAclExceptionRuleIpv6: acl_exception_get
+    getAPIConfig: api_settings_get
+    getSupportAccessSetting: support_access_get
+    getAdministrators: administrators_list
+    listAccessProfiles: access_profiles_list
+    listAccessPermissions: access_permissions_list
+    getLoginSecuritySettings: login_security_get
+    getOtpSettings: mfa_settings_get
+    listSecurityUpdates: security_updates_list
+    getPatternSettings: pattern_updates_get
+    getLogSettings: log_destinations_list
+    getSyslogServers: log_destinations_list
+    getLogViewerLogComponents: log_destinations_list
+    getCentralFirewallReportingLogComponents: log_destinations_list
+    getAttacks: dos_attack_summary_get
+    getAttacksByFlood: dos_attack_summary_get
+    getAllPolicies: dos_policies_list
+  waf:
+    listWebServers: waf_web_server_list
+    getWebServer: waf_web_server_get
+    listProtectionPolicies: waf_protection_policy_list
+    getProtectionPolicy: waf_protection_policy_get
+    listAuthenticationPolicies: waf_authentication_policy_list
+    getAuthenticationPolicy: waf_authentication_policy_get
+    listAuthenticationTemplates: waf_authentication_template_list
+    getAuthenticationTemplate: waf_authentication_template_get
+    getWebAuthenticationSettings: waf_web_authentication_settings_get
 
 opt_in_tool_notes:
-  acl_exception_list: "Which sources may reach the appliance's own management services, and is WAN-side administration restricted?"
-  acl_exception_get: "Is this one management-access exception as narrow as intended?"
-  api_settings_get: "Who may call the Configuration REST API, and is the API enabled at all?"
-  support_access_get: "Is temporary vendor support access open right now, and until when?"
-  administrators_list: "Who can administer this firewall, with which profile, and is any account unexpected or inactive?"
-  access_profiles_list: "What can each administrator profile actually do, and which profiles can write?"
-  access_permissions_list: "Which administrative permissions exist, and which can be granted write access?"
-  login_security_get: "Is brute-force protection enabled on the administrative login?"
-  mfa_settings_get: "Is administrative login protected by a second factor, and for whom?"
-  security_updates_list: "Is this appliance patched for the vulnerabilities the API can report?"
-  pattern_updates_get: "Are the appliance's detection patterns kept current?"
-  log_destinations_list: "Are security events shipped off-box, and which components are missing from each destination?"
-  dos_attack_summary_get: "Is flood protection applied, is it dropping traffic, and who is flooding?"
-  dos_policies_list: "What flood thresholds are configured, and are they enforced per source or globally?"
+  management:
+    acl_exception_list: "Which sources may reach the appliance's own management services, and is WAN-side administration restricted?"
+    acl_exception_get: "Is this one management-access exception as narrow as intended?"
+    api_settings_get: "Who may call the Configuration REST API, and is the API enabled at all?"
+    support_access_get: "Is temporary vendor support access open right now, and until when?"
+    administrators_list: "Who can administer this firewall, with which profile, and is any account unexpected or inactive?"
+    access_profiles_list: "What can each administrator profile actually do, and which profiles can write?"
+    access_permissions_list: "Which administrative permissions exist, and which can be granted write access?"
+    login_security_get: "Is brute-force protection enabled on the administrative login?"
+    mfa_settings_get: "Is administrative login protected by a second factor, and for whom?"
+    security_updates_list: "Is this appliance patched for the vulnerabilities the API can report?"
+    pattern_updates_get: "Are the appliance's detection patterns kept current?"
+    log_destinations_list: "Are security events shipped off-box, and which components are missing from each destination?"
+    dos_attack_summary_get: "Is flood protection applied, is it dropping traffic, and who is flooding?"
+    dos_policies_list: "What flood thresholds are configured, and are they enforced per source or globally?"
+  waf:
+    waf_web_server_list: "Which backend web servers does the firewall publish, on which protocol and port?"
+    waf_web_server_get: "Is this web server's backend address and connection policy as intended?"
+    waf_protection_policy_list: "Which WAF protection policies exist, and how do their hardening and antivirus settings compare?"
+    waf_protection_policy_get: "Is this protection policy's threat filter, antivirus and hardening posture as intended?"
+    waf_authentication_policy_list: "Which WAF authentication policies exist, and which users or groups do they require?"
+    waf_authentication_policy_get: "Is this authentication policy's frontend mode and backend forwarding as intended?"
+    waf_authentication_template_list: "Which authentication templates exist, and which asset file names do they reference?"
+    waf_authentication_template_get: "Which HTML and asset file names does this authentication template reference?"
+    waf_web_authentication_settings_get: "How is the captive portal configured, and which returned settings are gated off?"
 
 # ---------------------------------------------------------------------------
 # Composite tools. They reuse audited operations from tool_map and add no new
@@ -605,6 +655,28 @@ composite_tools:
       address, group or service; bounded scan with explicit truncation; adds no
       new endpoint (#35).
 
+  - name: waf_rule_list
+    domain: waf
+    kind: read
+    operation_ids: ["getAllFirewallRulesIpv4"]
+    description: >-
+      Opt-in read-only WAF rule list: projects the `ruleType: waf` variant of
+      the shared IPv4 firewall rule base, derives the shared 1-based evaluation
+      position on an unfiltered page (counting both firewall and WAF entries),
+      reports omitted firewall entries in `firewallRulesSkipped`, and supports
+      `nameContains`/`nameNotEquals` (position null when filtered). Reuses
+      `getAllFirewallRulesIpv4` and adds no endpoint (#110).
+
+  - name: waf_rule_get
+    domain: waf
+    kind: read
+    operation_ids: ["getFirewallRuleIpv4"]
+    description: >-
+      Opt-in read-only WAF rule get: reads one `ruleType: waf` rule from the
+      shared IPv4 firewall rule base by name or UUID and rejects a firewall
+      rule with a clear sanitized error. `position` is always null on a single
+      read. Reuses `getFirewallRuleIpv4` and adds no endpoint (#110).
+
 # ---------------------------------------------------------------------------
 # Ordered exclusion rules. The tool map wins first; then these rules are
 # evaluated in order; then the per-domain default_exclusion applies.
@@ -627,6 +699,17 @@ exclusion_rules:
     method: "POST"
     path_suffix: "/delete"
     reason: "Bulk delete excluded from v1: high blast radius and not required for individual CRUD (PLAN §4; #27-#31)."
+
+  - id: waf_mutations
+    applies: "mutations under `/waf/` or on `/authentication/web-settings`"
+    path_prefixes: ["/waf/", "/authentication/web-settings"]
+    kind: "mutation"
+    reason: "WAF, web-server, protection-policy, authentication-policy/template and web-authentication-settings mutations are out of scope for the read-only opt-in `waf` domain; track separately after read coverage is proven and risk/confirmation/audit contracts are designed (#110)."
+
+  - id: web_filtering_surface
+    applies: "path prefix `/web/`"
+    path_prefix: "/web/"
+    reason: "The `/web/*` web-filtering surface (categories, content filters, exceptions, policies, scan settings, URL groups, activities, notifications) is excluded from the opt-in `waf` domain; it requires a separate scope decision (#110)."
 
   - id: administrators_crud
     applies: "path prefix `/authentication/users/administrators`"
@@ -905,6 +988,18 @@ live_observations:
     decision: >-
       The output model maps an empty string to `None` (documented deviation);
       any other non-date value still fails with a sanitized `ToolError`.
+  - id: waf_snapshot_only
+    statement: >-
+      The WAF inventory operations (`/waf/*` GETs and
+      `GET /authentication/web-settings`) were audited against the checked-in
+      OpenAPI snapshot only; no live appliance run was available for #110, so
+      the response shapes, pagination and identifier behaviour are not
+      live-verified.
+    decision: >-
+      The opt-in `waf` domain is snapshot/contract-tested only; do not claim
+      live verification until a read-only live run records evidence in
+      `docs/live-evidence/`. The WAF-rule ordering claim is the shared IPv4
+      rule-base order verified by the snapshot's `oneOf` list schema.
 
 firmware:
   status: >-

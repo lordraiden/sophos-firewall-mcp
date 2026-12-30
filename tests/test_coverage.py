@@ -238,7 +238,7 @@ def test_curated_decisions_present(generator: Any, curated: Any) -> None:
 
 def test_scope_change_is_recorded(generator: Any, curated: Any) -> None:
     release_summary = curated["release"]["summary"]
-    for token in ("145", "114", "11"):
+    for token in ("145", "114", "11", "12", "management", "waf"):
         assert token in release_summary
     assert "composite" in release_summary
 
@@ -254,6 +254,7 @@ def test_scope_change_is_recorded(generator: Any, curated: Any) -> None:
         "network_status",
         "network",
         "audit",
+        "waf",
         "admin_system",
         "other",
     )
@@ -273,6 +274,15 @@ def test_scope_change_is_recorded(generator: Any, curated: Any) -> None:
     assert generator.domain_for_path("/network/dhcp/server/servers/ipv4") == "network"
     assert generator.domain_for_path("/network/neighbors/static/ipv4") == "network"
     assert generator.domain_for_path("/authentication/users") == "auth_users"
+    # The WAF domain owns /waf/* and the one /authentication/web-settings path, and is
+    # evaluated before admin_system/other.
+    assert generator.domain_for_path("/waf/servers") == "waf"
+    assert generator.domain_for_path("/waf/servers/{idOrName}") == "waf"
+    assert generator.domain_for_path("/waf/protection/policies") == "waf"
+    assert generator.domain_for_path("/waf/authentication/templates") == "waf"
+    assert generator.domain_for_path("/authentication/web-settings") == "waf"
+    assert generator.domain_for_path("/web/policies") == "other"
+    assert generator.domain_for_path("/authentication/users/administrators") == "auth_users"
 
     # MAC CRUD and read-only country groups.
     for operation_id in (
@@ -315,6 +325,8 @@ def test_scope_change_is_recorded(generator: Any, curated: Any) -> None:
         "audit_firewall_rules",
         "explain_connectivity",
         "find_object_usage",
+        "waf_rule_list",
+        "waf_rule_get",
     }
     assert composite["publish_wan_service"]["operation_ids"] == [
         "createFirewallRuleIpv4",
@@ -337,6 +349,10 @@ def test_scope_change_is_recorded(generator: Any, curated: Any) -> None:
     ]
     assert composite["firewall_rule_bulk_update"]["domain"] == "firewall_rules"
     assert composite["audit_firewall_rules"]["domain"] == "audit"
+    assert composite["waf_rule_list"]["domain"] == "waf"
+    assert composite["waf_rule_list"]["operation_ids"] == ["getAllFirewallRulesIpv4"]
+    assert composite["waf_rule_get"]["domain"] == "waf"
+    assert composite["waf_rule_get"]["operation_ids"] == ["getFirewallRuleIpv4"]
     assert {name: tool["kind"] for name, tool in composite.items()} == {
         "firewall_rule_set_enabled": "mutation",
         "firewall_rule_clone": "mutation",
@@ -345,6 +361,8 @@ def test_scope_change_is_recorded(generator: Any, curated: Any) -> None:
         "audit_firewall_rules": "read",
         "explain_connectivity": "read",
         "find_object_usage": "read",
+        "waf_rule_list": "read",
+        "waf_rule_get": "read",
     }
     for tool in composite.values():
         assert tool["description"].strip()
@@ -474,7 +492,7 @@ def test_document_documents_the_mapping_rule(generator: Any, generated: str) -> 
 
 
 def test_document_records_the_scope_change(generated: str) -> None:
-    assert "145 operations and 114 MCP tools across 11 domains" in generated
+    assert "145 operations and 114 MCP tools across 11 default domains" in generated
     assert "| **Total** | **145** | **114** |" in generated
     for tool in (
         "firewall_rule_set_enabled",
@@ -496,6 +514,19 @@ def test_document_records_the_scope_change(generated: str) -> None:
     assert "SOPHOS_READ_ONLY_MODE=true" in generated
     assert "### 5.10 Network (113 operations)" in generated
     assert "### 5.11 Audit (composite) (0 operations)" in generated
+    assert "### 5.12 WAF (26 operations)" in generated
+    assert "### 5.13 Administration and system (31 operations)" in generated
+    assert "### 5.14 Other catalog (359 operations)" in generated
+    assert "| `management` | read-only | 14 | 20 | `SOPHOS_TOOL_DOMAINS=management` |" in generated
+    assert "| `waf` | read-only | 11 | 9 | `SOPHOS_TOOL_DOMAINS=waf` |" in generated
+    assert "`waf_rule_list` | `read` | `waf`" in generated
+    assert "`waf_rule_get` | `read` | `waf`" in generated
+    assert "SOPHOS_TOOL_DOMAINS=waf" in generated
+    assert "waf_web_server_list" in generated
+    assert "`listWebServers` | GET | `/waf/servers`" in generated
+    assert "`getWebAuthenticationSettings` | GET | `/authentication/web-settings`" in generated
+    assert "excluded: WAF, web-server, protection-policy" in generated
+    assert "web-filtering surface" in generated
     assert "**Generated inventory**: none" in generated
     assert "network_interface_create_vlan" in generated
     assert "network_interface_update_vlan" in generated
@@ -627,6 +658,7 @@ def test_live_evidence_protocol_is_documented(generator: Any) -> None:
         "network_status",
         "network",
         "audit",
+        "waf",
         "admin_system",
         "other",
     )

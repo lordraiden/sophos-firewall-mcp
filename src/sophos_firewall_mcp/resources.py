@@ -27,7 +27,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, NamedTuple
 
-from sophos_firewall_mcp.config import ALL_TOOL_DOMAINS, API_PATH_PREFIX, TOOL_DOMAINS
+from sophos_firewall_mcp.config import (
+    ALL_TOOL_DOMAINS,
+    API_PATH_PREFIX,
+    OPT_IN_TOOL_DOMAINS,
+    TOOL_DOMAINS,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only, keeps the mcp import out of this module
     from mcp.server.mcpserver import MCPServer
@@ -54,6 +59,12 @@ __all__ = [
     "READ_ONLY_TOOL_COUNT",
     "TOOL_MAP_COUNT",
     "TOTAL_TOOL_COUNT",
+    "WAF_COMPOSITE_TOOL_COUNT",
+    "WAF_COMPOSITE_TOOLS",
+    "WAF_NO_ARGUMENT_TOOLS",
+    "WAF_OPERATION_COUNT",
+    "WAF_READ_ONLY_TOOL_COUNT",
+    "WAF_TOOL_COUNT",
     "CoverageDomain",
     "SurfaceSummary",
     "register_resources",
@@ -106,11 +117,30 @@ OPT_IN_TOOL_COUNT = 14
 OPT_IN_OPERATION_COUNT = 20
 OPT_IN_READ_ONLY_TOOL_COUNT = OPT_IN_TOOL_COUNT
 
-#: Tools published when the six default domains and the opt-in domain are all enabled.
-ALL_TOOL_COUNT = TOTAL_TOOL_COUNT + OPT_IN_TOOL_COUNT
+#: Tools of the opt-in, read-only ``waf`` domain, and the operations they cover.
+#:
+#: The domain publishes nine one-to-one tools over nine WAF/web-server/authentication/
+#: web-settings operations plus two composite WAF-rule tools over the existing IPv4
+#: firewall-rule operations. Like ``management`` it is not part of the default surface.
+WAF_TOOL_COUNT = 11
+WAF_OPERATION_COUNT = 9
+WAF_READ_ONLY_TOOL_COUNT = WAF_TOOL_COUNT
 
-#: Read-only tools when every domain, including the opt-in one, is enabled.
-ALL_READ_ONLY_TOOL_COUNT = READ_ONLY_TOOL_COUNT + OPT_IN_READ_ONLY_TOOL_COUNT
+#: Composite tools of the opt-in ``waf`` domain: WAF rules are projected from the shared
+#: IPv4 firewall rule base, so these add no new endpoint.
+WAF_COMPOSITE_TOOL_COUNT = 2
+WAF_COMPOSITE_TOOLS: tuple[str, ...] = ("waf_rule_list", "waf_rule_get")
+
+#: WAF tools that take no arguments and publish an empty ``arguments`` object.
+WAF_NO_ARGUMENT_TOOLS: tuple[str, ...] = ("waf_web_authentication_settings_get",)
+
+#: Tools published when the six default domains and both opt-in domains are all enabled.
+ALL_TOOL_COUNT = TOTAL_TOOL_COUNT + OPT_IN_TOOL_COUNT + WAF_TOOL_COUNT
+
+#: Read-only tools when every domain, including both opt-in domains, is enabled.
+ALL_READ_ONLY_TOOL_COUNT = (
+    READ_ONLY_TOOL_COUNT + OPT_IN_READ_ONLY_TOOL_COUNT + WAF_READ_ONLY_TOOL_COUNT
+)
 
 #: The seven composite tools, named so the surface resource can list them.
 COMPOSITE_TOOLS: tuple[str, ...] = (
@@ -193,6 +223,16 @@ class SurfaceSummary(NamedTuple):
         return "management" in self.domains
 
     @property
+    def waf_enabled(self) -> bool:
+        """Whether this process enables the opt-in ``waf`` domain."""
+        return "waf" in self.domains
+
+    @property
+    def opt_in_domains(self) -> tuple[str, ...]:
+        """The enabled opt-in domains, in canonical order."""
+        return tuple(name for name in OPT_IN_TOOL_DOMAINS if name in self.domains)
+
+    @property
     def is_full(self) -> bool:
         """Whether all six default domains are enabled.
 
@@ -212,12 +252,13 @@ class SurfaceSummary(NamedTuple):
     def catalog_domains(self) -> tuple[str, ...]:
         """The domain identifiers the catalog this process supports declares.
 
-        A process that enables the opt-in domain supports seven domains (and 128 catalog
-        tools); every other process supports the six default domains (and 114 catalog
-        tools). The ratio in :meth:`enabled_summary` uses this denominator so a
-        management-only process never reads "1 of the 6" or "14 of the 114".
+        A process that enables an opt-in domain supports the six default domains plus the
+        opt-in domains it enabled; every other process supports the six default domains
+        (and 114 catalog tools). The ratio in :meth:`enabled_summary` uses this
+        denominator so a management-only or WAF-only process never reads "1 of the 6" or
+        "14 of the 114".
         """
-        return ALL_TOOL_DOMAINS if self.management_enabled else TOOL_DOMAINS
+        return TOOL_DOMAINS + self.opt_in_domains
 
     @property
     def catalog_domain_count(self) -> int:
@@ -227,13 +268,17 @@ class SurfaceSummary(NamedTuple):
     @property
     def catalog_tool_count(self) -> int:
         """Number of tools in the catalog this process supports."""
-        return ALL_TOOL_COUNT if self.management_enabled else TOTAL_TOOL_COUNT
+        return (
+            TOTAL_TOOL_COUNT
+            + (OPT_IN_TOOL_COUNT if self.management_enabled else 0)
+            + (WAF_TOOL_COUNT if self.waf_enabled else 0)
+        )
 
     @property
     def disabled_domains(self) -> tuple[str, ...]:
         """The *default* domains this process does not enable, in canonical order.
 
-        The opt-in domain is never listed as disabled: an unselected opt-in domain is
+        The opt-in domains are never listed as disabled: an unselected opt-in domain is
         optional, not excluded, and a selected one is enabled.
         """
         return tuple(name for name in TOOL_DOMAINS if name not in self.domains)
@@ -251,7 +296,7 @@ class SurfaceSummary(NamedTuple):
                 f"{self.tool_count} tools ({self.read_only_tool_count} read-only, "
                 f"{self.mutation_tool_count} mutations)."
             )
-        if self.is_complete_catalog:
+        if self.domains == self.catalog_domains:
             return (
                 f"All {self.catalog_domain_count} domains are enabled "
                 f"({_join(self.catalog_domains)}): {self.tool_count} tools "
@@ -354,15 +399,17 @@ COVERAGE_DOMAINS: tuple[CoverageDomain, ...] = (
     CoverageDomain(
         "Audit (composite)", 0, 3, "read-only", ("audit_", "explain_", "find_"), "audit"
     ),
+    CoverageDomain("WAF", 26, 0, "read-only (opt-in)", ("waf_",), "waf"),
     CoverageDomain("Administration and system", 31, 0, "excluded", ()),
-    CoverageDomain("Other catalog", 385, 0, "excluded", ()),
+    CoverageDomain("Other catalog", 359, 0, "excluded", ()),
 )
 
 
 def _surface_document(surface: SurfaceSummary) -> str:
     """The REST API surface and the tool mapping, as Markdown."""
     methods = ", ".join(f"{method} {count}" for method, count in API_OPERATIONS_BY_METHOD)
-    composites = tuple(name for name in COMPOSITE_TOOLS if name in surface.tool_names)
+    known_composites = COMPOSITE_TOOLS + (WAF_COMPOSITE_TOOLS if surface.waf_enabled else ())
+    composites = tuple(name for name in known_composites if name in surface.tool_names)
     if composites:
         composite_block = (
             f"{len(composites)} composite tools compose audited operations and add no endpoint:\n\n"
@@ -380,18 +427,24 @@ def _surface_document(surface: SurfaceSummary) -> str:
         if naming_examples
         else ""
     )
-    domains_cell = (
-        f"{_join(TOOL_DOMAINS)} (all {len(TOOL_DOMAINS)})"
-        if surface.is_full
-        else (
-            f"{_join(ALL_TOOL_DOMAINS)} (all {len(ALL_TOOL_DOMAINS)})"
-            if surface.is_complete_catalog
-            else f"{_join(surface.domains)} ({len(surface.domains)} of "
+    if surface.is_full:
+        domains_cell = f"{_join(TOOL_DOMAINS)} (all {len(TOOL_DOMAINS)})"
+    elif surface.domains == surface.catalog_domains:
+        domains_cell = f"{_join(surface.catalog_domains)} (all {len(surface.catalog_domains)})"
+    else:
+        domains_cell = (
+            f"{_join(surface.domains)} ({len(surface.domains)} of "
             f"{surface.catalog_domain_count})"
         )
+    opt_in_operations = (OPT_IN_OPERATION_COUNT if surface.management_enabled else 0) + (
+        WAF_OPERATION_COUNT if surface.waf_enabled else 0
     )
-    opt_in_operations = OPT_IN_OPERATION_COUNT if surface.management_enabled else 0
-    opt_in_tools = OPT_IN_TOOL_COUNT if surface.management_enabled else 0
+    opt_in_tools = (OPT_IN_TOOL_COUNT if surface.management_enabled else 0) + (
+        WAF_TOOL_COUNT - WAF_COMPOSITE_TOOL_COUNT if surface.waf_enabled else 0
+    )
+    composite_count = COMPOSITE_TOOL_COUNT + (
+        WAF_COMPOSITE_TOOL_COUNT if surface.waf_enabled else 0
+    )
     return f"""# Sophos Firewall Configuration REST API
 
 This server administers one Sophos Firewall (SFOS 23) appliance through its Configuration
@@ -414,7 +467,7 @@ header.
 | Component schemas | {API_COMPONENT_SCHEMAS} |
 | Operations exposed as tools | {TOOL_MAP_COUNT + opt_in_operations} |
 | One-to-one tools over those operations | {ONE_TO_ONE_TOOL_COUNT + opt_in_tools} |
-| Composite tools over those operations | {COMPOSITE_TOOL_COUNT} |
+| Composite tools over those operations | {composite_count} |
 | Domains enabled in this process | {domains_cell} |
 | Tools registered in this process | {surface.tool_count} ({surface.read_only_tool_count} read-only, {surface.mutation_tool_count} mutations) |
 
@@ -461,18 +514,58 @@ def _coverage_document(surface: SurfaceSummary) -> str:
     )
     api_total = sum(domain.api_operations for domain in COVERAGE_DOMAINS)
     tool_total = sum(domain.tools for domain in COVERAGE_DOMAINS)
-    one_to_one = ONE_TO_ONE_TOOL_COUNT + (OPT_IN_TOOL_COUNT if surface.management_enabled else 0)
-    management_note = ""
-    management_block = ""
+    one_to_one = (
+        ONE_TO_ONE_TOOL_COUNT
+        + (OPT_IN_TOOL_COUNT if surface.management_enabled else 0)
+        + (WAF_TOOL_COUNT - WAF_COMPOSITE_TOOL_COUNT if surface.waf_enabled else 0)
+    )
+    composite_count = COMPOSITE_TOOL_COUNT + (
+        WAF_COMPOSITE_TOOL_COUNT if surface.waf_enabled else 0
+    )
+    opt_in_note = ""
+    opt_in_block = ""
     not_exposed_extra = ""
-    if surface.management_enabled:
-        management_note = (
-            f"The opt-in `management` domain is included: {tool_total} default tools plus "
-            f"{OPT_IN_TOOL_COUNT} management tools = {surface.catalog_tool_count} tools in "
-            "this process. The table below counts the default domain partition, so its total "
-            "row is unchanged.\n\n"
+    if surface.management_enabled and surface.waf_enabled:
+        opt_in_note = (
+            "The catalog this process supports includes the opt-in `management` and `waf` "
+            f"domains: {tool_total} default tools plus {OPT_IN_TOOL_COUNT} management tools "
+            f"and {WAF_TOOL_COUNT} WAF tools = {surface.catalog_tool_count} catalog tools. "
+            "The table below counts the default domain partition, so its total row is "
+            "unchanged.\n\n"
         )
-        management_block = (
+        opt_in_block = (
+            "## Opt-in domains enabled in this process\n\n"
+            "`management` and `waf` are read-only domains outside the six-domain default "
+            f"partition: `management` publishes {OPT_IN_TOOL_COUNT} tools over "
+            f"{OPT_IN_OPERATION_COUNT} management-plane operations; `waf` publishes "
+            f"{WAF_TOOL_COUNT} tools ({WAF_TOOL_COUNT - WAF_COMPOSITE_TOOL_COUNT} "
+            f"one-to-one over {WAF_OPERATION_COUNT} WAF, web-server, authentication and "
+            "web-settings operations and 2 composite WAF-rule tools over the existing IPv4 "
+            "firewall-rule operations). The management operations are already counted in "
+            "the `Administration and system` and `Other catalog` rows above, and the WAF "
+            "operations in the `WAF` row above; the WAF-rule composites reuse operations "
+            "already counted in the `Firewall rules` row, so the operation and default-tool "
+            "totals are not double-counted here.\n\n"
+            "| Domain | Covered operations | Tools | Access |\n"
+            "|---|---:|---:|---|\n"
+            f"| Management | {OPT_IN_OPERATION_COUNT} | {OPT_IN_TOOL_COUNT} | read-only |\n"
+            f"| WAF | {WAF_OPERATION_COUNT} | {WAF_TOOL_COUNT} | read-only |\n\n"
+        )
+        not_exposed_extra = (
+            " Administrator accounts and access profiles are read-only in the opt-in "
+            "`management` domain: creating, updating or deleting them is not exposed. WAF "
+            "rules, web servers and authentication policies/templates are read-only in the "
+            "opt-in `waf` domain: creating, updating or deleting them (including bulk "
+            "deletes) is not exposed, and the `/web/*` web-filtering surface is out of scope."
+        )
+    elif surface.management_enabled:
+        opt_in_note = (
+            "The catalog this process supports includes the opt-in `management` domain: "
+            f"{tool_total} default tools plus {OPT_IN_TOOL_COUNT} management tools = "
+            f"{surface.catalog_tool_count} catalog tools. The table below counts the default "
+            "domain partition, so its total row is unchanged.\n\n"
+        )
+        opt_in_block = (
             "## Opt-in domain enabled in this process\n\n"
             "`management` is a read-only domain outside the six-domain default partition: it "
             f"publishes {OPT_IN_TOOL_COUNT} tools over {OPT_IN_OPERATION_COUNT} "
@@ -487,12 +580,38 @@ def _coverage_document(surface: SurfaceSummary) -> str:
             " Administrator accounts and access profiles are read-only in the opt-in "
             "`management` domain: creating, updating or deleting them is not exposed."
         )
+    elif surface.waf_enabled:
+        opt_in_note = (
+            "The catalog this process supports includes the opt-in `waf` domain: "
+            f"{tool_total} default tools plus {WAF_TOOL_COUNT} WAF tools = "
+            f"{surface.catalog_tool_count} catalog tools. The table below counts the default "
+            "domain partition, so its total row is unchanged.\n\n"
+        )
+        opt_in_block = (
+            "## Opt-in domain enabled in this process\n\n"
+            "`waf` is a read-only domain outside the six-domain default partition: it "
+            f"publishes {WAF_TOOL_COUNT} tools ({WAF_TOOL_COUNT - WAF_COMPOSITE_TOOL_COUNT} "
+            f"one-to-one over {WAF_OPERATION_COUNT} WAF, web-server, authentication and "
+            "web-settings operations and 2 composite WAF-rule tools over the existing IPv4 "
+            "firewall-rule operations). The WAF operations are already counted in the `WAF` "
+            "row above and the WAF-rule composites reuse operations already counted in the "
+            "`Firewall rules` row, so the operation and default-tool totals are not "
+            "double-counted here.\n\n"
+            "| Domain | Covered operations | Tools | Access |\n"
+            "|---|---:|---:|---|\n"
+            f"| WAF | {WAF_OPERATION_COUNT} | {WAF_TOOL_COUNT} | read-only |\n\n"
+        )
+        not_exposed_extra = (
+            " WAF rules, web servers and authentication policies/templates are read-only in "
+            "the opt-in `waf` domain: creating, updating or deleting them (including bulk "
+            "deletes) is not exposed, and the `/web/*` web-filtering surface is out of scope."
+        )
     return f"""# Coverage matrix
 
 The full supported catalog: {api_total} operations across {API_PATHS} paths, published as {surface.catalog_tool_count} tools: {one_to_one} tools map one-to-one
-to an audited operation (the IPv4/IPv6 pairs share one tool each) and {COMPOSITE_TOOL_COUNT} are composites over those same operations.
+to an audited operation (the IPv4/IPv6 pairs share one tool each) and {composite_count} are composites over those same operations.
 
-{management_note}## Enabled in this process
+{opt_in_note}## Enabled in this process
 
 {surface.enabled_summary()}
 
@@ -501,12 +620,12 @@ to an audited operation (the IPv4/IPv6 pairs share one tool each) and {COMPOSITE
 {rows}
 | **Total** | **{api_total}** | **{tool_total}** | {READ_ONLY_TOOL_COUNT} read-only, {MUTATION_TOOL_COUNT} mutations |
 
-{management_block}## What is not exposed
+{opt_in_block}## What is not exposed
 
 Bulk deletes, administrator CRUD, user groups, network-user login and logout, every VPN
-mutation, WAF rules, IPS, and the mutation families outside the VLAN-only interface writes
-(zones, gateways, routes, SD-WAN, DHCP, DNS, neighbors, router advertisements, multicast,
-mDNS, country groups).{not_exposed_extra}
+mutation, WAF/web-server/authentication-policy mutations, IPS, and the mutation families
+outside the VLAN-only interface writes (zones, gateways, routes, SD-WAN, DHCP, DNS,
+neighbors, router advertisements, multicast, mDNS, country groups).{not_exposed_extra}
 
 The per-operation inventory, with the reason recorded for every exclusion, is
 `docs/API-COVERAGE.md` in the source repository. It is generated from the checked-in
@@ -518,6 +637,8 @@ def _tools_cell(domain: CoverageDomain, surface: SurfaceSummary) -> str:
     """The Tools cell of one coverage row, marked when the row's domain is not enabled."""
     if domain.domain is None or domain.domain in surface.domains:
         return str(domain.tools)
+    if domain.domain in OPT_IN_TOOL_DOMAINS:
+        return f"{domain.tools} (opt-in)"
     return f"{domain.tools} (not enabled)"
 
 
@@ -554,10 +675,10 @@ def _read_only_document(surface: SurfaceSummary, *, read_only: bool) -> str:
             )
     if surface.is_full:
         domains_sentence = f"All {len(TOOL_DOMAINS)} domains are enabled ({_join(TOOL_DOMAINS)})."
-    elif surface.is_complete_catalog:
+    elif surface.domains == surface.catalog_domains:
         domains_sentence = (
             f"All {surface.catalog_domain_count} domains are enabled "
-            f"({_join(ALL_TOOL_DOMAINS)})."
+            f"({_join(surface.catalog_domains)})."
         )
     else:
         disabled = surface.disabled_domains
@@ -567,20 +688,41 @@ def _read_only_document(surface: SurfaceSummary, *, read_only: bool) -> str:
             f"{_join(disabled)} "
             f"{'domain is' if len(disabled) == 1 else 'domains are'} not registered."
         )
-    if surface.management_enabled:
+    if surface.management_enabled and surface.waf_enabled:
         admin_crud = (
             "- No bulk delete, no administrator CRUD (the opt-in `management` domain reads\n"
             "  administrators and access profiles but never writes them), no user-group CRUD,\n"
-            "  no network-user login or logout, no VPN mutation, no WAF rule and no IPS change.\n"
+            "  no network-user login or logout, no VPN mutation, no WAF, web-server or\n"
+            "  authentication-policy mutation, and no IPS change.\n"
+        )
+    elif surface.management_enabled:
+        admin_crud = (
+            "- No bulk delete, no administrator CRUD (the opt-in `management` domain reads\n"
+            "  administrators and access profiles but never writes them), no user-group CRUD,\n"
+            "  no network-user login or logout, no VPN mutation, no WAF, web-server or\n"
+            "  authentication-policy mutation, and no IPS change.\n"
+        )
+    elif surface.waf_enabled:
+        admin_crud = (
+            "- No bulk delete, no administrator CRUD, no user-group CRUD, no network-user login or\n"
+            "  logout, no VPN mutation, no WAF, web-server or authentication-policy mutation\n"
+            "  (the opt-in `waf` domain is read-only inventory), and no IPS change.\n"
         )
     else:
         admin_crud = (
             "- No bulk delete, no administrator CRUD, no user-group CRUD, no network-user login or\n"
-            "  logout, no VPN mutation, no WAF rule and no IPS change.\n"
+            "  logout, no VPN mutation, no WAF, web-server or authentication-policy mutation,\n"
+            "  and no IPS change.\n"
         )
-    if surface.management_enabled and not (
-        set(surface.domains) & (set(TOOL_DOMAINS) - {"management"})
-    ):
+    default_domains_enabled = bool(set(surface.domains) & set(TOOL_DOMAINS))
+    if not default_domains_enabled and surface.management_enabled and surface.waf_enabled:
+        capability = (
+            f"- Publishes the {OPT_IN_TOOL_COUNT} read-only management tools and the\n"
+            f"  {WAF_TOOL_COUNT} read-only WAF inventory tools: WAF rules, web servers,\n"
+            "  protection policies, authentication policies and templates, and web\n"
+            "  authentication settings. No traffic-plane tool is registered in this process.\n"
+        )
+    elif not default_domains_enabled and surface.management_enabled:
         capability = (
             f"- Publishes the {OPT_IN_TOOL_COUNT} read-only management tools: local-service ACL\n"
             "  exception rules, API and support access, administrators and access\n"
@@ -588,12 +730,34 @@ def _read_only_document(surface: SurfaceSummary, *, read_only: bool) -> str:
             "  log destinations, and DoS protection. No traffic-plane tool is registered in\n"
             "  this process.\n"
         )
+    elif not default_domains_enabled and surface.waf_enabled:
+        capability = (
+            f"- Publishes the {WAF_TOOL_COUNT} read-only WAF inventory tools: WAF rules\n"
+            "  (projected from the shared IPv4 firewall rule base), web servers, protection\n"
+            "  policies, authentication policies and templates, and web authentication\n"
+            "  settings. No traffic-plane tool is registered in this process.\n"
+        )
+    elif surface.management_enabled and surface.waf_enabled:
+        capability = (
+            "- Publishes narrow, typed tools for the enabled domains: list, get, create, update,\n"
+            "  move and delete for firewall and NAT rules, address and service objects, users and\n"
+            "  live sessions, plus read-only network, VPN and status tools, the read-only\n"
+            f"  management tools ({OPT_IN_TOOL_COUNT} of them) and the read-only WAF inventory\n"
+            f"  tools ({WAF_TOOL_COUNT} of them).\n"
+        )
     elif surface.management_enabled:
         capability = (
             "- Publishes narrow, typed tools for the enabled domains: list, get, create, update,\n"
             "  move and delete for firewall and NAT rules, address and service objects, users and\n"
             "  live sessions, plus read-only network, VPN and status tools, and the read-only\n"
             f"  management tools ({OPT_IN_TOOL_COUNT} of them).\n"
+        )
+    elif surface.waf_enabled:
+        capability = (
+            "- Publishes narrow, typed tools for the enabled domains: list, get, create, update,\n"
+            "  move and delete for firewall and NAT rules, address and service objects, users and\n"
+            "  live sessions, plus read-only network, VPN and status tools, and the read-only WAF\n"
+            f"  inventory tools ({WAF_TOOL_COUNT} of them).\n"
         )
     else:
         capability = (
@@ -661,7 +825,8 @@ profile is what actually authorizes a request.
 
 def _conventions_document(surface: SurfaceSummary) -> str:
     """The calling conventions, as Markdown."""
-    no_argument = tuple(name for name in NO_ARGUMENT_TOOLS if name in surface.tool_names)
+    known_no_argument = NO_ARGUMENT_TOOLS + (WAF_NO_ARGUMENT_TOOLS if surface.waf_enabled else ())
+    no_argument = tuple(name for name in known_no_argument if name in surface.tool_names)
     if no_argument:
         no_argument_block = "\n".join(f"- `{name}`" for name in no_argument)
         other = len(no_argument)

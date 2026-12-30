@@ -120,9 +120,11 @@ Bearer API key.
   contract (`firewall_config_openapi.yaml`, 700 operations) plus 7 composite tools that add no new
   endpoint. The IPv4 and IPv6 families share one tool each, selected by a required `ip_family`
   argument. Every tool maps to a documented `operationId`; the mapping is in
-  [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md). One further domain, the **opt-in read-only
-  `management` domain** (14 tools), is published only when `SOPHOS_TOOL_DOMAINS` names it, so it
-  does not change the default surface or its size.
+  [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md). Two further domains are **opt-in and
+  read-only**: the **`management` domain** (14 tools) and the **`waf` domain** (11 tools:
+  WAF-rule list/get over the shared IPv4 rule base, web servers, protection policies,
+  authentication policies/templates and web authentication settings). Each is published only
+  when `SOPHOS_TOOL_DOMAINS` names it, so neither changes the default surface or its size.
 - **One shared async REST client** (`httpx.AsyncClient`) created in the MCP lifespan and closed exactly
   once on shutdown. No client is created per tool call.
 - **Typed, bounded inputs and outputs.** Outputs are Pydantic DTOs with an object root, never raw Sophos
@@ -204,8 +206,9 @@ take arguments. The Access column shows whether a domain exposes mutation tools;
 
 This is the complete **default** catalog. A deployment that needs only some of it sets
 `SOPHOS_TOOL_DOMAINS` to publish just those domains — see [Domain selection](#domain-selection).
-One additional domain, **`management`**, is opt-in and read-only: it is not part of the 114 tools,
-never registers a mutation, and is published only when `SOPHOS_TOOL_DOMAINS` names it.
+Two additional domains, **`management`** and **`waf`**, are opt-in and read-only: they are not
+part of the 114 tools, never register a mutation, and are published only when
+`SOPHOS_TOOL_DOMAINS` names them.
 
 The server publishes its identity in `serverInfo`: `name`, `title`, `version`, `websiteUrl` and a
 `description` taken verbatim from the installed package metadata. The description names the product
@@ -227,12 +230,15 @@ computed per instance.
 | Network status | 2 | read-only | DNS protection status and cellular WAN modem status. |
 | Audit (composite) | 3 | read-only | `audit_firewall_rules`, `explain_connectivity`, `find_object_usage`. Configuration analysis over the audited read operations; they add no new endpoint. |
 | Management (**opt-in**) | 14 | read-only | Local-service ACL exception rules, API and support access, the administrator inventory and access profiles/permissions, login protection and MFA, security and pattern updates, log destinations, and DoS protection summary and policies. Published only when `SOPHOS_TOOL_DOMAINS=management`; not part of the 114-tool default. |
+| WAF (**opt-in**) | 11 | read-only | WAF-rule list/get over the shared IPv4 firewall rule base, web servers, protection policies, authentication policies, authentication templates and web authentication settings. Published only when `SOPHOS_TOOL_DOMAINS=waf`; not part of the 114-tool default. Snapshot-verified only: no live appliance run was available for this domain. |
 
 Excluded by design: all bulk deletes, administrator CRUD (the opt-in `management` domain *reads* the
 administrator inventory and access profiles but cannot create, update or delete an account or a
-profile), user groups, network-user login/logout, every VPN mutation, WAF rules, IPS, and the mutation
-families outside the VLAN-only interface writes (zones, gateways, routes, SD-WAN, DHCP, DNS, neighbors,
-router advertisements, multicast, mDNS, country groups).
+profile), user groups, network-user login/logout, every VPN mutation, WAF/web-server/authentication-policy
+mutations, IPS, and the mutation families outside the VLAN-only interface writes (zones, gateways, routes,
+SD-WAN, DHCP, DNS, neighbors, router advertisements, multicast, mDNS, country groups). The `/web/*`
+web-filtering surface (categories, content filters, exceptions, policies, scan settings, URL groups,
+activities, notifications) is excluded from the opt-in `waf` domain and needs a separate scope decision.
 The full per-operation inventory, with the reason for every exclusion, is in
 [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md).
 
@@ -298,6 +304,55 @@ preserve a longer value to inspect.
   unresolved NAT are reported as `notVerifiable`. A CIDR overlap or an address outside
   the configured subnets is never treated as proof that a rule cannot match; this check
   diagnoses zone/network evidence, not full traffic semantics.
+
+### WAF inventory (opt-in, read-only)
+
+The **opt-in `waf` domain** publishes 11 read-only tools (`SOPHOS_TOOL_DOMAINS=waf`, alone or
+combined with other domains) and adds no default tool or byte to the catalog. It is
+**snapshot-verified only**: the operations were audited against the checked-in OpenAPI snapshot
+(`firewall_config_openapi.yaml`), and **no live appliance run was available** for this domain,
+so no firmware-specific response behaviour is claimed. The live-evidence protocol records the
+deferral until a read-only run is captured.
+
+| Tool | Operation(s) | What it returns |
+|---|---|---|
+| `waf_rule_list` | `getAllFirewallRulesIpv4` | The `ruleType: waf` variant of the shared IPv4 firewall rule base, its shared 1-based evaluation position on an unfiltered page, and `firewallRulesSkipped` for omitted firewall entries. |
+| `waf_rule_get` | `getFirewallRuleIpv4` | One WAF rule by name or UUID; a firewall rule is rejected with a clear error (`position` is null). |
+| `waf_web_server_list` / `waf_web_server_get` | `listWebServers` / `getWebServer` | Published web servers: backend `ipv4Address`/`fqdn` variant, protocol, port, keep-alive, connection pooling and timeout. |
+| `waf_protection_policy_list` / `waf_protection_policy_get` | `listProtectionPolicies` / `getProtectionPolicy` | Protection policies: action, URL/form hardening, antivirus, bad-reputation blocking, threat filter, HSTS, MIME sniffing and request-size limit. The list takes an optional `name` filter. |
+| `waf_authentication_policy_list` / `waf_authentication_policy_get` | `listAuthenticationPolicies` / `getAuthenticationPolicy` | Authentication policies: frontend `basic`/`form` mode, users and groups, and backend forwarding (`basic`/`noForwarding`). |
+| `waf_authentication_template_list` / `waf_authentication_template_get` | `listAuthenticationTemplates` / `getAuthenticationTemplate` | Authentication templates with asset **file names only**; HTML template content and base64 content are never returned. |
+| `waf_web_authentication_settings_get` | `getWebAuthenticationSettings` (`GET /authentication/web-settings`) | Captive-portal settings, including the fields the appliance always returns but applies only when `displayWebpage` or `logoutUserSetting: inactive` gates them. |
+
+**WAF rules are not a separate endpoint.** There is no `/waf/rules` operation in the snapshot:
+WAF rules live in the shared IPv4 firewall rule base as the `ruleType: waf` variant of
+`getAllFirewallRulesIpv4` / `getFirewallRuleIpv4`. `firewall_rule_list` keeps its existing contract
+unchanged (it omits WAF items and reports `wafRulesSkipped`); `waf_rule_list` projects the WAF
+variant, counts omitted firewall entries in `firewallRulesSkipped`, and derives the shared
+1-based IPv4 evaluation position over the raw page order (so a firewall entry still consumes a
+position). A filtered list and a single read report `position: null`. `waf_rule_get` rejects a
+firewall rule instead of forcing it into the WAF projection.
+
+All list tools use explicit pagination (`page` 1-based, `page_size` 1–100 default 10,
+`page_total`) and return one page per call. Outputs are bounded typed projections: unknown
+members are ignored rather than echoed, unexpected enum values are kept as text, absent optional
+members are `null` (absent lists are `[]`) instead of invented defaults, and an unrecognised
+`oneOf` variant (web-server address, authentication clients/forwarding) projects explicit nulls
+with `mode: null` instead of failing the page. Malformed responses and API errors become
+sanitized tool errors.
+
+The domain deliberately distinguishes:
+
+- **Implemented (read-only):** the 11 tools above, including WAF-rule list/get over the shared
+  IPv4 rule base and the web authentication settings read.
+- **Verified in the snapshot but not implemented:** every WAF, web-server, protection-policy,
+  authentication-policy/template and web-authentication-settings mutation
+  (`create*`/`update*`/`delete*`/`bulkDelete*` and `PATCH /authentication/web-settings`). These
+  are tracked separately after read coverage is proven and risk/confirmation/audit contracts are
+  designed.
+- **Excluded:** the broader `/web/*` web-filtering surface (categories, content filters,
+  exceptions, policies, scan settings, URL groups, activities, notifications), which requires a
+  separate scope decision.
 
 ### Publishing a service on a WAN interface
 
@@ -697,15 +752,19 @@ is reproducible with `scripts/measure_catalog.py`; add `--output-schemas` for th
 mode. The full method and the before/after table are in
 [`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md).
 
-The opt-in `management` domain is measured separately: a management-only selection publishes
-**14 tools** and **12,119 bytes** of catalog (4,429 input, 5,369 descriptions, 2,321 envelope),
-about **3k tokens** with the default. With `--output-schemas` it is 29,132 bytes (16,789 output).
-All seven domains publish **128 tools** and **297,084 bytes** with the default (223,882 input,
-51,344 descriptions, 21,858 envelope), or **590,416 bytes** with output schemas (291,284 output).
-The numbers are measured on the current tree, recorded in [`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md)
-and reproducible
-with `scripts/measure_catalog.py --domains management` and
-`scripts/measure_catalog.py --domains firewall,nat,objects,users,network,audit,management`.
+The opt-in domains are measured separately and add nothing to the default catalog. A
+management-only selection publishes **14 tools** and **12,119 bytes** of catalog (4,429 input,
+5,369 descriptions, 2,321 envelope), or 29,132 bytes with `--output-schemas` (16,789 output).
+A WAF-only selection publishes **11 tools** and **13,045 bytes** (6,169 input, 4,985
+descriptions, 1,891 envelope), or 35,656 bytes with output schemas (22,435 output). Selecting
+both opt-in domains alone publishes **25 tools** and **25,061 bytes** (64,685 with output
+schemas). All eight domains publish **139 tools** and **310,026 bytes** with the default
+(230,051 input, 56,329 descriptions, 23,646 envelope), or **625,969 bytes** with output schemas
+(313,719 output). The numbers are measured on the current tree, recorded in
+[`docs/CATALOG-SIZE.md`](docs/CATALOG-SIZE.md) and reproducible with
+`scripts/measure_catalog.py --domains waf`, `--domains management,waf` and
+`--domains firewall,nat,objects,users,network,audit,management,waf` (add `--output-schemas`
+for the schema-published mode).
 
 There is **no pagination cursor**: the pinned MCP SDK's `MCPServer` accepts
 `PaginatedRequestParams` and ignores it, and exposes no public hook to supply a page. The
@@ -727,8 +786,9 @@ The catalog is static for the process lifetime, so:
 - **Use domain selection** (`SOPHOS_TOOL_DOMAINS`) to publish only the domains the deployment needs:
   `SOPHOS_TOOL_DOMAINS=firewall,nat` publishes 16 tools, and adding `SOPHOS_READ_ONLY_MODE=true`
   publishes 4. `SOPHOS_TOOL_DOMAINS=management` publishes the 14 read-only management tools (12 KB,
-  ~3k tokens by default; 29 KB, ~7k tokens with `SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true`). See
-  [Domain selection](#domain-selection).
+  ~3k tokens by default; 29 KB, ~7k tokens with `SOPHOS_PUBLISH_OUTPUT_SCHEMAS=true`).
+  `SOPHOS_TOOL_DOMAINS=waf` publishes the 11 read-only WAF inventory tools (13 KB, ~3k tokens by
+  default; 36 KB with output schemas). See [Domain selection](#domain-selection).
 - The server publishes **4 resources** (`sophos://api/surface`, `sophos://coverage`,
   `sophos://read-only-policy`, `sophos://conventions`) and up to **3 prompts** (`audit_firewall`,
   `explain_flow`, `find_unused_objects`), so a client can read the contract and the conventions
@@ -759,8 +819,8 @@ The server reads exactly these fifteen environment variables. There are no XML-e
 | `SOPHOS_READ_ONLY_MODE` | no | `false` | When `true`, mutation tools are not registered at all. The application default is `false`; the shipped `.env.example` and `docker-compose.yml` default to `true`. |
 | `SOPHOS_CONFIRMATION_MODE` | no | `required` | How a high-risk mutation handles a client that cannot answer a form-mode confirmation: `required` fails closed, `auto` lets that client proceed unconfirmed while capable clients are still asked. `auto` is a deliberate compatibility opt-out; see [Mutation risk policy](#mutation-risk-policy). |
 | `SOPHOS_CONFIRMATION_TIMEOUT` | no | `30` | Bound in seconds on an unanswered high-risk confirmation (finite, greater than 0). On the legacy handshake the server waits this long for the elicitation answer and then fails closed with a sanitized tool error; on the modern protocol the same value is the lifetime of the sealed resume state, so a late answer is rejected. Expiry fails closed under both `required` and `auto`; see [Mutation risk policy](#mutation-risk-policy). |
-| `SOPHOS_TOOL_DOMAINS` | no | unset (all six default domains) | Comma-separated allowlist of the domains to publish: the six default identifiers `firewall`, `nat`, `objects`, `users`, `network`, `audit`, plus the opt-in read-only `management`. Unset publishes the complete 114-tool default surface; `management` is published only when named. See [Domain selection](#domain-selection). |
-| `SOPHOS_PUBLISH_OUTPUT_SCHEMAS` | no | `false` | When `true`, publish each tool's trimmed `outputSchema` in `tools/list` (526,277 bytes instead of 254,434). It is off by default because the schemas are the largest catalog component; the server still validates results and returns `structuredContent` either way. See [Context cost](#context-cost). |
+| `SOPHOS_TOOL_DOMAINS` | no | unset (all six default domains) | Comma-separated allowlist of the domains to publish: the six default identifiers `firewall`, `nat`, `objects`, `users`, `network`, `audit`, plus the opt-in read-only `management` and `waf`. Unset publishes the complete 114-tool default surface; `management` and `waf` are published only when named. See [Domain selection](#domain-selection). |
+| `SOPHOS_PUBLISH_OUTPUT_SCHEMAS` | no | `false` | When `true`, publish each tool's trimmed `outputSchema` in `tools/list` (561,387 bytes instead of 285,068 for the default surface). It is off by default because the schemas are the largest catalog component; the server still validates results and returns `structuredContent` either way. See [Context cost](#context-cost). |
 
 Exactly one of `SOPHOS_API_KEY` / `SOPHOS_API_KEY_FILE` must be set; setting both is a startup error. The
 key is held as a `SecretStr` and never appears in logs, errors, `repr` or tool output. Environment proxy
@@ -968,7 +1028,7 @@ mutation tools *within* the selected domains.
 
 `SOPHOS_TOOL_DOMAINS` narrows the published tool surface to the domains a deployment needs, so a
 client is not handed 114 tool definitions when it uses six. It is a comma-separated allowlist of six
-stable default domain identifiers plus one opt-in domain:
+stable default domain identifiers plus two opt-in domains:
 
 | Identifier | Tools | Read-only | Mutations | What it publishes |
 |---|---:|---:|---:|---|
@@ -979,16 +1039,19 @@ stable default domain identifiers plus one opt-in domain:
 | `network` | 50 | 47 | 3 | Interfaces, zones, gateways, routes, SD-WAN, DHCP, DNS, neighbors, IPsec VPN, SSL VPN and network status. |
 | `audit` | 3 | 3 | 0 | The three composite tools. |
 | `management` (**opt-in**) | 14 | 14 | 0 | Local-service ACL exception rules, API and support access, the administrator inventory and access profiles/permissions, login protection and MFA, security and pattern updates, log destinations, and DoS protection. |
+| `waf` (**opt-in**) | 11 | 11 | 0 | Read-only WAF inventory: WAF-rule list/get over the shared IPv4 firewall rule base, web servers, protection policies, authentication policies/templates and web authentication settings. Snapshot-verified only (no live appliance run available). |
 
 Unset (the default) registers the six default domains in the order above: exactly the 114 tools, with
 the same names and the same order as before the setting existed. A selection is normalised to that
 order, so `SOPHOS_TOOL_DOMAINS=audit,firewall` and `SOPHOS_TOOL_DOMAINS=firewall,audit` publish the
 same catalog in the same order.
 
-**The `management` domain is opt-in.** It is accepted by the allowlist but never published unless it
-is named, so adding it to an existing deployment only adds tools; it cannot change the default
-surface. Selecting it alone publishes the 14 read-only management tools, and it can be combined with
-any default domain (`SOPHOS_TOOL_DOMAINS=firewall,management`).
+**The `management` and `waf` domains are opt-in.** They are accepted by the allowlist but never
+published unless named, so adding one to an existing deployment only adds tools; it cannot change
+the default surface. Selecting `management` alone publishes the 14 read-only management tools,
+selecting `waf` alone publishes the 11 read-only WAF inventory tools, and either can be combined
+with any default domain (`SOPHOS_TOOL_DOMAINS=firewall,management`,
+`SOPHOS_TOOL_DOMAINS=firewall,waf`) or with each other.
 
 ```env
 # Only the domains this deployment needs, and only their read-only tools.
@@ -1005,24 +1068,43 @@ SOPHOS_READ_ONLY_MODE=true
 ```
 
 That publishes the 14 read-only management tools and nothing else (`tools/list` is about 12 KB
-instead of 254 KB by default; 29 KB instead of 526 KB with output schemas) and answers: who can
+instead of 285 KB by default; 29 KB instead of 561 KB with output schemas) and answers: who can
 administer the firewall and with which profile, whether
 WAN-side management access and MFA are restricted, whether the appliance is patched and patterns are
 current, whether security logs leave the box, and whether DoS protection is applied. It cannot list
 or change firewall rules, NAT, objects or users; select the traffic-plane domains for that. The
 domain is read-only in both modes, so `SOPHOS_READ_ONLY_MODE` does not change its tool set.
 
+**WAF inventory.** A deployment that only inspects published web services can publish just the
+opt-in WAF domain:
+
+```env
+SOPHOS_TOOL_DOMAINS=waf
+SOPHOS_READ_ONLY_MODE=true
+```
+
+That publishes the 11 read-only WAF inventory tools and nothing else (`tools/list` is about 13 KB
+by default; 36 KB with output schemas). It answers which WAF rules guard published web services
+and where they sit in the shared IPv4 rule order, which web servers and protection policies are
+configured, which authentication policies/templates exist and how the captive portal is set. It
+cannot create, update or delete any WAF, web-server or authentication object, and it does not
+include the `/web/*` web-filtering surface. The domain is snapshot-verified only: no live
+appliance run was available, so verify behaviour against your own appliance before relying on it.
+It is read-only in both modes, so `SOPHOS_READ_ONLY_MODE` does not change its tool set.
+
 **Validation is strict.** An unknown identifier, an empty entry (`firewall,`), a blank value, a
 repeated identifier or a selection whose dependencies are missing fails startup with status `2` and
 one actionable line on `stderr`; the message lists every accepted identifier, including
-`management`. Nothing is silently dropped, because a typo that quietly narrows the surface is only
+`management` and `waf`. Nothing is silently dropped, because a typo that quietly narrows the surface is only
 noticed when a client cannot find a tool.
 
 **Dependencies.** No domain depends on another domain being registered. The audit composites are the
 only cross-domain tools, and they call the other domains' adapter classes directly rather than their
 registered tools, so `SOPHOS_TOOL_DOMAINS=audit` publishes all three composites and works on its own.
 The opt-in `management` domain has no dependency either: it reads only management-plane endpoints and
-works whether or not any default domain is selected.
+works whether or not any default domain is selected. The opt-in `waf` domain likewise has no
+registration dependency: its WAF-rule tools call the shared IPv4 firewall-rule operations directly
+and its other tools read `/waf/*` and `/authentication/web-settings`, so it works on its own.
 The dependency model is declared in `sophos_firewall_mcp.config.DOMAIN_DEPENDENCIES` (currently
 empty) and enforced at startup, so a future domain that does need another domain's registration is
 rejected instead of failing on its first call.
@@ -1034,7 +1116,8 @@ when every tool its workflow names is registered, so a filtered instance never t
 tool it does not have. The full catalog totals stay visible in the resources, explicitly labelled as
 the catalog, so two deployments can be compared. Those catalog totals describe the default surface
 (145 operations, 114 tools, six default domains); the opt-in `management` tools are additional to
-them, and the resources always report the tools this process actually registered.
+them, as are the opt-in `waf` tools, and the resources always report the tools this process
+actually registered.
 
 This is a context-budget control, not an authorization boundary: it does not replace the Sophos
 administrator profile or a host-side approval policy.
@@ -1190,6 +1273,12 @@ policy, including the threat model and residual risk, is in
 
 ## Known limitations and accepted regressions
 
+- **The opt-in `waf` domain is snapshot-verified only.** Its 11 read-only tools were audited
+  against the checked-in OpenAPI snapshot and are covered by contract tests and mocks, but **no
+  live appliance run was available** for this domain. Response shapes, pagination and identifier
+  behaviour are not live-verified; run a read-only check against your appliance before relying on
+  them. The WAF, web-server and authentication mutations and the `/web/*` web-filtering surface
+  are deliberately not implemented.
 - **Tool arguments are flat as of 0.7.0.** Every tool that takes arguments publishes its fields at the
   top level of `inputSchema`; the `request` wrapper is gone from all 112 tools it had in 0.7.0. This was a breaking
   change from 0.6.0: a call that still wraps its arguments in `request` is rejected with `request is
@@ -1299,8 +1388,11 @@ policy, including the threat model and residual risk, is in
   sanitized error to arrive before the client aborts the call.
 - **Pagination is one page per call.** The server never fetches every page automatically; request the
   next page explicitly. `pageSize` is validated to `1..100`.
-- **Excluded by design:** bulk delete, administrator CRUD, user groups, all VPN mutations, WAF, IPS, and
-  the network mutation families listed in [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md).
+- **Excluded by design:** bulk delete, administrator CRUD, user groups, all VPN mutations,
+  WAF/web-server/authentication-policy mutations, IPS, the `/web/*` web-filtering surface, and the
+  network mutation families listed in [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md). WAF rules are
+  read-only in the opt-in `waf` domain; the `management` domain reads the administrator inventory
+  without writing it.
 
 ## Development
 

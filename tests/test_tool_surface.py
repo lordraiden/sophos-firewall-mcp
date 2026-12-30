@@ -308,10 +308,13 @@ def curated_tool_names() -> set[str]:
     """The tool names the curated file declares: ``tool_map`` plus the composites."""
     document = curated_document()
     tool_map = document["tool_map"]
-    composites = document["composite_tools"]
+    all_composites = document["composite_tools"]
+    opt_in_domains = set(document["opt_in_domains"])
+    composites = [tool for tool in all_composites if tool["domain"] not in opt_in_domains]
     assert isinstance(tool_map, dict)
     assert len(tool_map) == EXPECTED_TOOL_MAP_COUNT
     assert len(composites) == EXPECTED_COMPOSITE_COUNT
+    assert len(all_composites) == EXPECTED_COMPOSITE_COUNT + 2
     return set(tool_map.values()) | {tool["name"] for tool in composites}
 
 
@@ -1312,11 +1315,12 @@ async def test_audit_registers_without_any_other_domain() -> None:
         assert tool.output_schema is not None, tool.name
 
 
-# -- The opt-in management domain ------------------------------------------------------
+# -- The opt-in management and waf domains --------------------------------------------
 #
-# ``management`` is the one domain outside the default surface: it is read-only and
-# published only when ``SOPHOS_TOOL_DOMAINS`` names it. The partition above therefore stays
-# at six domains and 114 tools, and this section pins the extra surface separately.
+# ``management`` and ``waf`` are the domains outside the default surface: both are
+# read-only and published only when ``SOPHOS_TOOL_DOMAINS`` names them. The partition above
+# therefore stays at six domains and 114 tools, and this section pins the extra surface
+# separately.
 
 #: The exact tools the opt-in management domain registers, in registration order.
 MANAGEMENT_TOOL_NAMES: tuple[str, ...] = (
@@ -1336,18 +1340,40 @@ MANAGEMENT_TOOL_NAMES: tuple[str, ...] = (
     "dos_policies_list",
 )
 
+#: The exact tools the opt-in WAF domain registers, in registration order.
+WAF_TOOL_NAMES: tuple[str, ...] = (
+    "waf_rule_list",
+    "waf_rule_get",
+    "waf_web_server_list",
+    "waf_web_server_get",
+    "waf_protection_policy_list",
+    "waf_protection_policy_get",
+    "waf_authentication_policy_list",
+    "waf_authentication_policy_get",
+    "waf_authentication_template_list",
+    "waf_authentication_template_get",
+    "waf_web_authentication_settings_get",
+)
+
 
 def test_the_opt_in_domain_is_declared_beside_the_default_surface() -> None:
     """``TOOL_DOMAINS`` stays the six default ids; the opt-in id is separate."""
-    assert OPT_IN_TOOL_DOMAINS == ("management",)
+    assert OPT_IN_TOOL_DOMAINS == ("management", "waf")
     assert DEFAULT_TOOL_DOMAINS == TOOL_DOMAINS
     assert ALL_TOOL_DOMAINS == TOOL_DOMAINS + OPT_IN_TOOL_DOMAINS
     assert "management" not in DOMAIN_TOOL_NAMES
+    assert "waf" not in DOMAIN_TOOL_NAMES
     assert "management" in DOMAIN_REGISTRARS
+    assert "waf" in DOMAIN_REGISTRARS
     assert len(MANAGEMENT_TOOL_NAMES) == len(set(MANAGEMENT_TOOL_NAMES)) == 14
-    assert not set(MANAGEMENT_TOOL_NAMES) & {
-        name for names in DOMAIN_TOOL_NAMES.values() for name in names
-    }
+    assert len(WAF_TOOL_NAMES) == len(set(WAF_TOOL_NAMES)) == 11
+    default_names = {name for names in DOMAIN_TOOL_NAMES.values() for name in names}
+    assert not set(MANAGEMENT_TOOL_NAMES) & default_names
+    assert not set(WAF_TOOL_NAMES) & default_names
+    assert not set(MANAGEMENT_TOOL_NAMES) & set(WAF_TOOL_NAMES)
+    assert not {name for names in DOMAIN_TOOL_NAMES.values() for name in names} & set(
+        WAF_TOOL_NAMES
+    )
 
 
 async def test_a_management_only_selection_publishes_the_fourteen_reads() -> None:
@@ -1389,3 +1415,37 @@ async def test_the_default_surface_does_not_publish_the_opt_in_domain() -> None:
 
     assert len(names) == EXPECTED_TOOL_COUNT
     assert not names & set(MANAGEMENT_TOOL_NAMES)
+    assert not names & set(WAF_TOOL_NAMES)
+
+
+async def test_a_waf_only_selection_publishes_the_eleven_reads() -> None:
+    server = create_server(
+        Settings(
+            host=HOST,
+            api_key=KEY,
+            verify_ssl=False,
+            timeout=5.0,
+            tool_domains=("waf",),
+        )
+    )
+    tools = list(await server.list_tools())
+
+    assert [tool.name for tool in tools] == list(WAF_TOOL_NAMES)
+    assert all(tool.annotations and tool.annotations.read_only_hint is True for tool in tools)
+    assert mutation_names({tool.name: tool for tool in tools}) == set()
+
+
+async def test_management_and_waf_combine_in_canonical_order() -> None:
+    server = create_server(
+        Settings(
+            host=HOST,
+            api_key=KEY,
+            verify_ssl=False,
+            timeout=5.0,
+            tool_domains=("waf", "management"),
+        )
+    )
+
+    assert [tool.name for tool in await server.list_tools()] == list(MANAGEMENT_TOOL_NAMES) + list(
+        WAF_TOOL_NAMES
+    )

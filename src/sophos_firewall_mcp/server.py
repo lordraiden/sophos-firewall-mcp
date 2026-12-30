@@ -23,11 +23,11 @@ client is not handed 114 tool definitions when it uses six. The setting is a com
 allowlist of the six stable identifiers in
 :data:`~sophos_firewall_mcp.config.TOOL_DOMAINS` plus the opt-in identifiers in
 :data:`~sophos_firewall_mcp.config.OPT_IN_TOOL_DOMAINS` (currently the read-only
-``management`` domain); each identifier maps to exactly one ``register_<domain>_tools``
-function in :data:`DOMAIN_REGISTRARS`, so no handler is duplicated or reimplemented. Unset
-means :data:`DEFAULT_DOMAINS`, the complete default surface (the six default domains), in
-the same order as before the setting existed; an opt-in domain is registered only when the
-operator names it.
+``management`` and ``waf`` domains); each identifier maps to exactly one
+``register_<domain>_tools`` function in :data:`DOMAIN_REGISTRARS`, so no handler is
+duplicated or reimplemented. Unset means :data:`DEFAULT_DOMAINS`, the complete default
+surface (the six default domains), in the same order as before the setting existed; an
+opt-in domain is registered only when the operator names it.
 
 The two filters compose and stay independent: the domain selection decides which
 capabilities exist, and ``SOPHOS_READ_ONLY_MODE`` then removes the mutation tools *within*
@@ -132,6 +132,7 @@ from sophos_firewall_mcp.tools.management import register_management_tools  # no
 from sophos_firewall_mcp.tools.nat_rules import register_nat_tools  # noqa: E402
 from sophos_firewall_mcp.tools.network import register_network_tools  # noqa: E402
 from sophos_firewall_mcp.tools.users_auth import register_users_tools  # noqa: E402
+from sophos_firewall_mcp.tools.waf import register_waf_tools  # noqa: E402
 
 __all__ = [
     "DEFAULT_DOMAINS",
@@ -241,12 +242,12 @@ INSTRUCTIONS = _INSTRUCTIONS_BASE + _prompt_sentence(
 #: Stable domain identifier -> the registration function that publishes it.
 #:
 #: The identifiers are the six default domain families of the registration architecture plus
-#: the opt-in ``management`` domain, and each one maps to exactly one
+#: the opt-in ``management`` and ``waf`` domains, and each one maps to exactly one
 #: ``register_<domain>_tools`` function: selecting a domain selects the tools that function
 #: registers, with no handler duplicated or reimplemented here. ``network`` also registers the
 #: VPN and status tools and ``objects`` also registers the service tools, because those are
-#: the entry points the domains already use. ``management`` is never part of the default
-#: surface; it is registered only when ``SOPHOS_TOOL_DOMAINS`` names it.
+#: the entry points the domains already use. ``management`` and ``waf`` are never part of
+#: the default surface; they are registered only when ``SOPHOS_TOOL_DOMAINS`` names them.
 DOMAIN_REGISTRARS: Mapping[str, DomainRegistrar] = {
     "firewall": register_firewall_tools,
     "nat": register_nat_tools,
@@ -255,6 +256,7 @@ DOMAIN_REGISTRARS: Mapping[str, DomainRegistrar] = {
     "network": register_network_tools,
     "audit": register_audit_tools,
     "management": register_management_tools,
+    "waf": register_waf_tools,
 }
 
 #: Domain registration functions, in registration order (the complete default surface).

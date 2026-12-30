@@ -13,10 +13,10 @@ Security rules enforced here:
   query or fragment -- so the base URL cannot be pointed at another origin;
 * the base URL is HTTPS by construction;
 * ``SOPHOS_TOOL_DOMAINS`` is a closed allowlist of six default domains plus the opt-in
-  ``management`` domain: an unknown identifier, an empty entry, a repeated identifier or a
-  selection whose dependencies are missing is rejected instead of being silently dropped,
-  because a typo that quietly narrows the surface publishes a server the operator did not ask
-  for;
+  ``management`` and ``waf`` domains: an unknown identifier, an empty entry, a repeated
+  identifier or a selection whose dependencies are missing is rejected instead of being
+  silently dropped, because a typo that quietly narrows the surface publishes a server the
+  operator did not ask for;
 * no legacy XML-era setting is read: the only recognised variables are the thirteen listed above.
 """
 
@@ -125,10 +125,13 @@ DEFAULT_TOOL_DOMAINS: tuple[str, ...] = TOOL_DOMAINS
 #:
 #: ``management`` is the read-only management-plane domain (local service ACL exception
 #: rules, API access, support access, administrators and access profiles, login security and
-#: MFA, security and pattern updates, log destinations, DoS protection). It is opt-in so the
-#: default context budget and the published tool count do not change for existing
-#: deployments; a deployment that needs the posture tools selects it by name.
-OPT_IN_TOOL_DOMAINS: tuple[str, ...] = ("management",)
+#: MFA, security and pattern updates, log destinations, DoS protection). ``waf`` is the
+#: read-only WAF inventory domain (WAF rules projected from the shared IPv4 firewall-rule
+#: base, web servers, protection policies, authentication policies and templates, and the
+#: web authentication settings). Both are opt-in so the default context budget and the
+#: published tool count do not change for existing deployments; a deployment that needs
+#: those tools selects the domain by name.
+OPT_IN_TOOL_DOMAINS: tuple[str, ...] = ("management", "waf")
 
 #: Every identifier ``SOPHOS_TOOL_DOMAINS`` accepts, in canonical order.
 #:

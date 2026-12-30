@@ -284,7 +284,7 @@ async def test_the_default_surface_is_unchanged() -> None:
 
 
 def test_management_is_opt_in_and_documented_as_such() -> None:
-    assert OPT_IN_TOOL_DOMAINS == ("management",)
+    assert OPT_IN_TOOL_DOMAINS == ("management", "waf")
     assert DEFAULT_TOOL_DOMAINS == (
         "firewall",
         "nat",
@@ -293,7 +293,7 @@ def test_management_is_opt_in_and_documented_as_such() -> None:
         "network",
         "audit",
     )
-    assert ALL_TOOL_DOMAINS == DEFAULT_TOOL_DOMAINS + ("management",)
+    assert ALL_TOOL_DOMAINS == DEFAULT_TOOL_DOMAINS + ("management", "waf")
 
 
 def test_the_setting_accepts_management_alone_or_combined() -> None:
@@ -883,9 +883,11 @@ def test_the_published_input_surface_is_snake_case() -> None:
 def test_the_curated_record_lists_exactly_the_twenty_management_operations() -> None:
     curated = yaml.safe_load((ROOT / "scripts" / "coverage_curated.yaml").read_text())
 
-    assert curated["opt_in_domains"] == ["management"]
-    assert len(curated["opt_in_tool_map"]) == 20
-    assert set(curated["opt_in_tool_map"].values()) == set(EXPECTED_TOOLS)
+    assert curated["opt_in_domains"] == ["management", "waf"]
+    management_map = curated["opt_in_tool_map"]["management"]
+    assert len(management_map) == 20
+    assert set(management_map.values()) == set(EXPECTED_TOOLS)
+    assert set(curated["opt_in_tool_notes"]["management"]) == set(EXPECTED_TOOLS)
 
 
 # -- Validation, failures and sanitization ---------------------------------------------
@@ -971,8 +973,8 @@ async def selection_text(
 
 def test_the_opt_in_catalog_constants_are_consistent() -> None:
     assert OPT_IN_TOOL_COUNT == 14
-    assert ALL_TOOL_COUNT == 128
-    assert ALL_READ_ONLY_TOOL_COUNT == 88
+    assert ALL_TOOL_COUNT == 139
+    assert ALL_READ_ONLY_TOOL_COUNT == 99
 
 
 async def test_the_default_surface_text_is_unchanged() -> None:

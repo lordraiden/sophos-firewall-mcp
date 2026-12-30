@@ -23,10 +23,11 @@ Run it before and after a catalog change:
 The server never contacts the appliance to build the catalog, so the dummy settings below
 are enough; they are fixed so the measurement is reproducible. ``--domains`` measures one
 domain selection instead of the default surface; the identifiers are validated by the
-configuration layer, so the opt-in ``management`` domain can be measured exactly as the
-server would publish it:
+configuration layer, so the opt-in ``management`` and ``waf`` domains can be measured
+exactly as the server would publish them:
 
     UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py --domains management
+    UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py --domains waf
     UV_CACHE_DIR=/tmp/dsh-uv-cache uv run --no-sync python scripts/measure_catalog.py --domains firewall,nat,objects,users,network,audit,management
 """
 

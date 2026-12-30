@@ -2099,6 +2099,28 @@ async def test_the_coverage_resource_marks_the_domains_this_process_did_not_enab
     assert "The objects, users, network and audit domains are not enabled" in text
     assert "| Addresses and address groups | 48 | 27 (not enabled) | read + write |" in text
     assert "| Firewall rules | 14 | 9 | read + write |" in text
+    assert "| WAF | 26 | 0 (opt-in) | read-only (opt-in) |" in text
+
+
+async def test_a_waf_only_selection_describes_the_waf_surface():
+    """The opt-in WAF domain publishes its eleven tools and describes the counts."""
+    server = create_server(domain_settings("waf"))
+    names = [tool.name for tool in await server.list_tools()]
+
+    assert len(names) == 11
+    assert all(name.startswith("waf_") for name in names)
+    surface = (await server.read_resource("sophos://api/surface"))[0].content
+    assert "| Domains enabled in this process | waf (1 of 7) |" in surface
+    assert "| Operations exposed as tools | 154 |" in surface
+    assert "| One-to-one tools over those operations | 116 |" in surface
+    assert "| Composite tools over those operations | 9 |" in surface
+    assert "| Tools registered in this process | 11 (11 read-only, 0 mutations) |" in surface
+    coverage = (await server.read_resource("sophos://coverage"))[0].content
+    assert "This process enables 1 of the 7 domains (waf): 11 of the 125 catalog tools" in coverage
+    assert "| WAF | 26 | 0 | read-only (opt-in) |" in coverage
+    assert "| WAF | 9 | 11 | read-only |" in coverage
+    policy = (await server.read_resource("sophos://read-only-policy"))[0].content
+    assert "Publishes the 11 read-only WAF inventory tools" in policy
 
 
 async def test_the_read_only_policy_states_the_counts_of_this_process():
