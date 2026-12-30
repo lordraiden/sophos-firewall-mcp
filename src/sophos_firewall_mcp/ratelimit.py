@@ -68,18 +68,19 @@ logger = logging.getLogger(__name__)
 #: Default sustained invocation rate, in tool invocations per minute.
 #:
 #: A firewall management API is not a high-throughput data plane: a human-driven session
-#: rarely exceeds a few calls per minute, and an agent that needs more can still make one
-#: call per second. Sixty per minute is generous for interactive use while bounding a
-#: runaway loop to a rate the appliance's management plane can absorb.
-DEFAULT_INVOCATION_RATE_PER_MINUTE = 60
+#: rarely exceeds a few calls per minute, and an agent that needs more can still make two
+#: calls per second. One hundred and twenty per minute is generous for interactive use
+#: while bounding a runaway loop to a rate the appliance's management plane can absorb.
+DEFAULT_INVOCATION_RATE_PER_MINUTE = 120
 
 #: Default burst capacity: how many invocations may run back-to-back before the rate applies.
 #:
-#: Ten covers a short fan-out (a model listing several collections, or a composite plus a
-#: few follow-up reads) without letting a runaway loop empty a large bucket at once. The
-#: concurrency semaphore (``SOPHOS_MAX_CONCURRENCY``, default 4) still bounds how many of
-#: those invocations overlap on the wire.
-DEFAULT_INVOCATION_BURST = 10
+#: Twenty covers a short fan-out (a model listing several collections, or a composite plus
+#: its follow-up reads) and ordinary sequential verification batches without letting a
+#: runaway loop empty a large bucket at once. The concurrency semaphore
+#: (``SOPHOS_MAX_CONCURRENCY``, default 4) still bounds how many of those invocations
+#: overlap on the wire.
+DEFAULT_INVOCATION_BURST = 20
 
 #: Upper bound for the sustained rate (100 invocations per second).
 MAX_INVOCATION_RATE_PER_MINUTE = 6000

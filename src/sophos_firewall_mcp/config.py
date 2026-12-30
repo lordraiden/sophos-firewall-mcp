@@ -91,15 +91,17 @@ MAX_CONCURRENCY_LIMIT = 64
 #:
 #: This is the server-side rate limit required by the MCP ``2026-07-28`` Tools specification
 #: ("Rate limit tool invocations"). It is a *rate* bound, distinct from the concurrency semaphore:
-#: a firewall management API is not a high-throughput data plane, so one invocation per second is
-#: generous for interactive use while bounding a runaway loop. See ``docs/SECURITY-RATE-POLICY.md``.
-DEFAULT_INVOCATION_RATE_PER_MINUTE = 60
+#: a firewall management API is not a high-throughput data plane, so two invocations per second
+#: (120 per minute) is generous for interactive use while bounding a runaway loop. See
+#: ``docs/SECURITY-RATE-POLICY.md``.
+DEFAULT_INVOCATION_RATE_PER_MINUTE = 120
 
 #: Default burst capacity for the invocation-rate limiter.
 #:
-#: Ten back-to-back invocations cover a short fan-out without letting a runaway loop empty a large
-#: bucket at once. The concurrency semaphore still bounds how many of those overlap on the wire.
-DEFAULT_INVOCATION_BURST = 10
+#: Twenty back-to-back invocations cover a short fan-out and ordinary sequential verification
+#: batches without letting a runaway loop empty a large bucket at once. The concurrency
+#: semaphore still bounds how many of those overlap on the wire.
+DEFAULT_INVOCATION_BURST = 20
 
 #: Upper bound for ``SOPHOS_INVOCATION_RATE_PER_MINUTE`` (100 invocations per second).
 MAX_INVOCATION_RATE_PER_MINUTE = 6000

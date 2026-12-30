@@ -18,7 +18,12 @@ from typing import Any
 
 import yaml
 
-from sophos_firewall_mcp.config import DEFAULT_CONFIRMATION_TIMEOUT, DEFAULT_MAX_CONCURRENCY
+from sophos_firewall_mcp.config import (
+    DEFAULT_CONFIRMATION_TIMEOUT,
+    DEFAULT_INVOCATION_BURST,
+    DEFAULT_INVOCATION_RATE_PER_MINUTE,
+    DEFAULT_MAX_CONCURRENCY,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE_PATH = ROOT / "docker-compose.yml"
@@ -118,6 +123,32 @@ def test_compose_passes_max_concurrency_with_application_default() -> None:
 
 def test_env_example_max_concurrency_matches_application_default() -> None:
     assert env_example()["SOPHOS_MAX_CONCURRENCY"] == str(DEFAULT_MAX_CONCURRENCY)
+
+
+def test_compose_passes_invocation_rate_with_application_default() -> None:
+    value = environment()["SOPHOS_INVOCATION_RATE_PER_MINUTE"]
+
+    assert interpolation_default(value) == str(DEFAULT_INVOCATION_RATE_PER_MINUTE)
+    assert value == (
+        f"${{SOPHOS_INVOCATION_RATE_PER_MINUTE:-{DEFAULT_INVOCATION_RATE_PER_MINUTE}}}"
+    )
+
+
+def test_env_example_invocation_rate_matches_application_default() -> None:
+    assert env_example()["SOPHOS_INVOCATION_RATE_PER_MINUTE"] == str(
+        DEFAULT_INVOCATION_RATE_PER_MINUTE
+    )
+
+
+def test_compose_passes_invocation_burst_with_application_default() -> None:
+    value = environment()["SOPHOS_INVOCATION_BURST"]
+
+    assert interpolation_default(value) == str(DEFAULT_INVOCATION_BURST)
+    assert value == f"${{SOPHOS_INVOCATION_BURST:-{DEFAULT_INVOCATION_BURST}}}"
+
+
+def test_env_example_invocation_burst_matches_application_default() -> None:
+    assert env_example()["SOPHOS_INVOCATION_BURST"] == str(DEFAULT_INVOCATION_BURST)
 
 
 def test_compose_passes_confirmation_timeout_with_application_default() -> None:

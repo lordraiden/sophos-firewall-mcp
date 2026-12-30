@@ -536,8 +536,28 @@ def test_invocation_rate_defaults_are_finite_and_non_zero() -> None:
     """The MCP rate-limit MUST is enforced by default; there is no unlimited/off default."""
     settings = Settings.from_env(env())
 
-    assert settings.invocation_rate_per_minute == DEFAULT_INVOCATION_RATE_PER_MINUTE == 60
-    assert settings.invocation_burst == DEFAULT_INVOCATION_BURST == 10
+    assert settings.invocation_rate_per_minute == DEFAULT_INVOCATION_RATE_PER_MINUTE == 120
+    assert settings.invocation_burst == DEFAULT_INVOCATION_BURST == 20
+
+
+def test_invocation_rate_bounds_and_ceilings_are_unchanged() -> None:
+    assert MAX_INVOCATION_RATE_PER_MINUTE == 6000
+    assert MAX_INVOCATION_BURST == 1000
+    settings = Settings.from_env(
+        env(SOPHOS_INVOCATION_RATE_PER_MINUTE="6000", SOPHOS_INVOCATION_BURST="1000")
+    )
+    assert settings.invocation_rate_per_minute == 6000
+    assert settings.invocation_burst == 1000
+
+
+def test_invocation_overrides_retain_their_explicit_values() -> None:
+    """The previous 60/10 defaults remain valid explicit overrides with unchanged semantics."""
+    settings = Settings.from_env(
+        env(SOPHOS_INVOCATION_RATE_PER_MINUTE="60", SOPHOS_INVOCATION_BURST="10")
+    )
+
+    assert settings.invocation_rate_per_minute == 60
+    assert settings.invocation_burst == 10
 
 
 @pytest.mark.parametrize("raw", ["1", "60", "120", "6000"])
@@ -882,3 +902,14 @@ def test_readme_documents_the_invocation_rate_policy() -> None:
     assert "## Invocation rate and concurrency" in readme
     assert "Rate limit tool invocations" in readme
     assert "docs/SECURITY-RATE-POLICY.md" in readme
+
+
+def test_documentation_states_the_invocation_rate_defaults() -> None:
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    policy = (ROOT / "docs" / "SECURITY-RATE-POLICY.md").read_text(encoding="utf-8")
+
+    assert "| `SOPHOS_INVOCATION_RATE_PER_MINUTE` | no | `120` |" in readme
+    assert "| `SOPHOS_INVOCATION_BURST` | no | `20` |" in readme
+    assert "`120`/min, burst `20`" in readme
+    assert "`120`/min, burst `20`" in policy
+    assert "**Defaults: 120 invocations per minute, burst 20.**" in policy

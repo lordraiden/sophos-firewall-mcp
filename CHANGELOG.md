@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Doubled the default invocation-rate allowance (issue #109).**
+  `SOPHOS_INVOCATION_RATE_PER_MINUTE` now defaults to `120` (was `60`) and
+  `SOPHOS_INVOCATION_BURST` to `20` (was `10`). A fresh deployment therefore admits a burst
+  of 20 tool invocations and sustains two invocations per second, so ordinary sequential
+  verification batches are no longer throttled after ten calls. The limiter remains finite,
+  fail-fast and configurable: the existing variables, validation bounds (rate 1–6000, burst
+  1–1000), per-deployment overrides and one-token-per-`tools/call` accounting are unchanged,
+  and `SOPHOS_MAX_CONCURRENCY` (default 4) remains an independent concurrency bound.
+- **Documentation and deployment examples** now state `120`/min and burst `20`: README
+  (configuration table and "Invocation rate and concurrency"), `docs/SECURITY-RATE-POLICY.md`,
+  `.env.example`, and `docker-compose.yml`, which now passes both settings explicitly with the
+  new defaults. Tests pin the defaults, bucket capacity, refill rate, partial refill, concurrent
+  acquisition, rejection text and the Compose/environment defaults.
+
 ## [0.12.2] - 2026-12-27
 
 **Patch release: an unanswered high-risk confirmation no longer hangs until the client call

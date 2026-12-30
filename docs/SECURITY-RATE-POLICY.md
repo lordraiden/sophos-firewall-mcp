@@ -2,7 +2,7 @@
 
 **Status:** enforced
 **Scope:** Sophos Firewall MCP server, STDIO transport, one MCP client per process
-**Related:** issues #63 (initial risk acceptance) and #77 (implementation); `docs/architecture/sophos-rest-api-redesign/MCP-STANDARDS-REVIEW-0.7.md` (L8)
+**Related:** issues #63 (initial risk acceptance), #77 (implementation) and #109 (doubled defaults); `docs/architecture/sophos-rest-api-redesign/MCP-STANDARDS-REVIEW-0.7.md` (L8)
 
 ## The requirement
 
@@ -26,7 +26,7 @@ The two controls answer different questions and must not be described as one ano
 | Control | Question it answers | Setting | Default | Ceiling |
 |---|---|---|---|---|
 | Concurrency semaphore | How many HTTP requests may overlap? | `SOPHOS_MAX_CONCURRENCY` | `4` | `64` |
-| Invocation rate | How many `tools/call` requests may a client issue over time? | `SOPHOS_INVOCATION_RATE_PER_MINUTE` / `SOPHOS_INVOCATION_BURST` | `60`/min, burst `10` | `6000`/min, burst `1000` |
+| Invocation rate | How many `tools/call` requests may a client issue over time? | `SOPHOS_INVOCATION_RATE_PER_MINUTE` / `SOPHOS_INVOCATION_BURST` | `120`/min, burst `20` | `6000`/min, burst `1000` |
 
 `SOPHOS_MAX_CONCURRENCY` bounds *in-flight* requests. It does not bound the number of invocations a
 client may issue: a client can make an unbounded number of sequential calls, each of which waits for
@@ -89,11 +89,16 @@ sees every `tools/call` request before any handler runs.
 `SOPHOS_INVOCATION_BURST`; each `tools/call` consumes one token. The bucket uses `time.monotonic`, so
 a wall-clock step cannot grant or withhold tokens unexpectedly.
 
-**Defaults: 60 invocations per minute, burst 10.** A firewall management API is not a
-high-throughput data plane: a human-driven session rarely exceeds a few calls per minute, and an
-agent that needs more can still make one call per second. Ten back-to-back invocations cover a short
-fan-out (a model listing several collections, or a composite plus a few follow-up reads) without
-letting a runaway loop empty a large bucket at once. Both values are configurable and validated;
+**Defaults: 120 invocations per minute, burst 20.** A firewall management API is not a
+high-throughput data plane, but an interactive agent issuing ordinary sequential verification
+batches needs more than ten back-to-back calls: the earlier 60/minute, burst-10 defaults rejected
+such batches after ten calls. Twenty back-to-back invocations cover a short fan-out (a model listing
+several collections, or a composite plus its follow-up reads), and two invocations per second
+sustain longer workflows while still bounding a runaway loop to a rate the appliance's management
+plane can absorb. The higher allowance is additional headroom, not a reason to fan out unnecessary
+tool calls: composite tools such as `audit_firewall_rules` still consume one invocation regardless
+of how many internal REST reads they perform, and the bulk mutation tool is one invocation that
+still executes a bounded number of sequential writes. Both values are configurable and validated;
 zero, negative or absurd values fail startup, and there is no unlimited/off default. A blank value
 (`SOPHOS_INVOCATION_RATE_PER_MINUTE=` or `SOPHOS_INVOCATION_BURST=`) is treated as unset and falls
 back to the default, consistent with `SOPHOS_TIMEOUT` and `SOPHOS_MAX_CONCURRENCY`: that is
@@ -139,8 +144,8 @@ name is a public catalog identifier; arguments, credentials and appliance data a
   one client owns one process, and with the SDK's process-local request-state key.
 - **The limiter is not an authorization boundary.** It bounds the rate, not what a caller may do;
   the Sophos administrator profile behind the API key remains the authorization boundary.
-- **A sustained loop is slowed, not stopped.** At the default rate a runaway loop can still make one
-  call per second after the burst; the appliance's own rate limiting and the client/host's timeouts
+- **A sustained loop is slowed, not stopped.** At the default rate a runaway loop can still make two
+  calls per second after the burst; the appliance's own rate limiting and the client/host's timeouts
   remain the backstop for a long-running loop.
 - **A future HTTP transport or shared multi-client process needs a shared limiter.** The current
   bucket is per process; a multi-process deployment would need a shared store to enforce one global
@@ -152,11 +157,21 @@ name is a public catalog identifier; arguments, credentials and appliance data a
   refill, partial-refill and capacity boundaries, the rejection wait, concurrent calls consuming
   exactly the burst, cancellation leaving the bucket consistent, fail-fast rejection without a
   waiter queue, the MRTR resume consuming a token, and the limiter being the outermost middleware.
+  It also proves a fresh default limiter allows a burst of exactly 20, refills at 120/minute (one
+  token per 0.5 s), does not grant a token on a 0.25 s partial interval, caps at the burst, rejects
+  the 21st call with the configured limits and an actionable retry delay, and admits 20 concurrent
+  default calls.
 - `tests/test_mcp_e2e.py::test_a_rate_limited_tool_call_returns_an_iserror_result` proves the
   sanitized `isError` result over the real SDK `Client` wire path.
 - `tests/test_mcp_e2e.py::test_tool_calls_within_the_configured_rate_are_accepted` proves the limiter
   does not throttle a caller inside the configured policy.
-- `tests/test_config.py` proves the defaults are finite and non-zero, the settings are read from the
-  environment, and zero, negative, absurd and non-integer values fail startup.
+- `tests/test_mcp_e2e.py::test_default_rate_allows_a_burst_of_twenty_and_throttles_the_twenty_first_call`
+  proves a default-configured server accepts 20 back-to-back tool calls and throttles the 21st with
+  an `isError` result naming 120/minute, burst 20 and the retry delay.
+- `tests/test_config.py` proves the defaults are finite, non-zero and equal to 120/minute and burst
+  20, the settings are read from the environment with explicit overrides retained, blank values fall
+  back to the defaults, and zero, negative, absurd and non-integer values fail startup.
+- `tests/test_compose.py` proves the Compose and `.env.example` invocation-rate defaults match the
+  application defaults.
 - `tests/test_client.py::test_concurrent_requests_are_bounded_by_the_semaphore` (existing) proves the
   concurrency bound is independent and still enforced.

@@ -36,7 +36,7 @@ _PAGE_SIZE = 5
 
 
 #: The sweeping tests call dozens of read tools back to back, which the production
-#: invocation budget (60/min, burst 10) deliberately refuses. The budget protects the
+#: invocation budget (120/min, burst 20) deliberately refuses. The budget protects the
 #: appliance from a runaway model loop, not a conformance run, so the sweep raises it and
 #: leaves the shipped policy untouched.
 _SWEEP_RATE_PER_MINUTE = 6000
