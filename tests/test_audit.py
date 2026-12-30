@@ -105,6 +105,17 @@ def page(items: list[dict[str, Any]], *, total: int | None = None) -> dict[str, 
 EMPTY_PAGE = page([])
 
 
+def truncated_page(items: list[dict[str, Any]], *, total: int = 1000) -> Any:
+    """Serve *items* on page 1 and an empty page afterwards, with a total beyond the cap."""
+
+    def handler(request: httpx.Request) -> dict[str, Any]:
+        if request.url.params.get("page") == "1":
+            return page(items, total=total)
+        return page([], total=total)
+
+    return handler
+
+
 def install(router: Any, responses: dict[str, Any]) -> None:
     """Serve every GET from a path-keyed map; unconfigured collections are empty pages."""
 
@@ -175,6 +186,29 @@ def ipv4_address(name: str = "web-server", **overrides: Any) -> dict[str, Any]:
     return payload
 
 
+def ipv6_address(name: str = "web-server-v6", **overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "id": UUID,
+        "name": name,
+        "type": "ipv6Address",
+        "ipv6Address": "2001:db8::5",
+    }
+    payload.update(overrides)
+    return payload
+
+
+def fqdn_address(
+    name: str = "web-fqdn", fqdn: str = "example.com", **overrides: Any
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "id": UUID,
+        "name": name,
+        "fqdn": fqdn,
+    }
+    payload.update(overrides)
+    return payload
+
+
 def ipv4_group(
     name: str = "web-servers", members: tuple[str, ...] = ("web-server",)
 ) -> dict[str, Any]:
@@ -185,13 +219,15 @@ def ipv4_group(
     }
 
 
-def service(name: str = "HTTP") -> dict[str, Any]:
-    return {
+def service(name: str = "HTTP", **overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "id": UUID,
         "name": name,
         "type": "tcpOrUdp",
         "services": [{"protocol": "tcp", "destinationPort": {"from": 80, "to": 80}}],
     }
+    payload.update(overrides)
+    return payload
 
 
 def service_group(
@@ -531,12 +567,12 @@ async def test_unused_object_reports_an_unreferenced_address(router: Any) -> Non
     )
 
     result = await call_tool(
-        "audit_firewall_rules", {"checks": ["unused-object"], "ip_family": "ipv4"}
+        "audit_firewall_rules", {"checks": ["unused-in-scanned-domains"], "ip_family": "ipv4"}
     )
 
     findings = result.structured_content["findings"]
     assert [finding["evidence"]["objectName"] for finding in findings] == ["orphan"]
-    assert findings[0]["check"] == "unused-object"
+    assert findings[0]["check"] == "unused-in-scanned-domains"
     assert findings[0]["evidence"]["objectType"] == "address"
     assert findings[0]["evidence"]["ipFamily"] == "ipv4"
 
@@ -552,7 +588,7 @@ async def test_unused_object_counts_a_group_membership_as_a_reference(router: An
     )
 
     result = await call_tool(
-        "audit_firewall_rules", {"checks": ["unused-object"], "ip_family": "ipv4"}
+        "audit_firewall_rules", {"checks": ["unused-in-scanned-domains"], "ip_family": "ipv4"}
     )
 
     assert result.structured_content["findings"] == []
@@ -576,7 +612,7 @@ async def test_unused_object_counts_a_nat_reference_as_a_reference(router: Any) 
     )
 
     result = await call_tool(
-        "audit_firewall_rules", {"checks": ["unused-object"], "ip_family": "ipv4"}
+        "audit_firewall_rules", {"checks": ["unused-in-scanned-domains"], "ip_family": "ipv4"}
     )
 
     assert result.structured_content["findings"] == []
@@ -609,7 +645,7 @@ async def test_unused_object_does_not_inventory_an_unscanned_family(router: Any)
     )
 
     result = await call_tool(
-        "audit_firewall_rules", {"checks": ["unused-object"], "ip_family": "ipv4"}
+        "audit_firewall_rules", {"checks": ["unused-in-scanned-domains"], "ip_family": "ipv4"}
     )
 
     output = result.structured_content
@@ -638,7 +674,7 @@ async def test_unused_object_scans_both_families_when_ip_family_is_set(router: A
     )
 
     result = await call_tool(
-        "audit_firewall_rules", {"checks": ["unused-object"], "ip_family": "ipv6"}
+        "audit_firewall_rules", {"checks": ["unused-in-scanned-domains"], "ip_family": "ipv6"}
     )
 
     output = result.structured_content
@@ -676,7 +712,7 @@ async def test_unused_object_excludes_built_in_objects(router: Any) -> None:
     )
 
     result = await call_tool(
-        "audit_firewall_rules", {"checks": ["unused-object"], "ip_family": "ipv4"}
+        "audit_firewall_rules", {"checks": ["unused-in-scanned-domains"], "ip_family": "ipv4"}
     )
 
     output = result.structured_content
@@ -715,7 +751,7 @@ async def test_unused_object_note_states_the_built_in_heuristic(router: Any) -> 
     )
 
     result = await call_tool(
-        "audit_firewall_rules", {"checks": ["unused-object"], "ip_family": "ipv4"}
+        "audit_firewall_rules", {"checks": ["unused-in-scanned-domains"], "ip_family": "ipv4"}
     )
 
     output = result.structured_content
@@ -733,12 +769,12 @@ async def test_unused_object_is_not_verifiable_when_the_rule_scan_is_truncated(
     install(router, {RULES_V4: page([firewall_rule(name="r1")], total=1000)})
 
     result = await call_tool(
-        "audit_firewall_rules", {"checks": ["unused-object"], "ip_family": "ipv4"}
+        "audit_firewall_rules", {"checks": ["unused-in-scanned-domains"], "ip_family": "ipv4"}
     )
 
     output = result.structured_content
     assert output["findings"] == []
-    assert output["notVerifiable"][0]["check"] == "unused-object"
+    assert output["notVerifiable"][0]["check"] == "unused-in-scanned-domains"
     assert output["scan"]["truncated"] is True
 
 
@@ -906,6 +942,1277 @@ async def test_unrestricted_service_is_not_verifiable_for_an_unknown_zone(
     assert output["notVerifiable"][0]["check"] == "unrestricted-service"
 
 
+# -- audit_firewall_rules: metadata, object hygiene and alignment checks (#111) --------
+
+
+async def test_missing_description_reports_firewall_and_nat_rules_as_hygiene(
+    router: Any,
+) -> None:
+    install(
+        router,
+        {
+            RULES_V4: page(
+                [
+                    firewall_rule(name="documented", description="Allows web traffic"),
+                    firewall_rule(name="undocumented"),
+                ]
+            ),
+            NAT_V4: page(
+                [
+                    nat_rule(name="nat-documented", description="Publishes the web server"),
+                    nat_rule(name="nat-undocumented"),
+                ]
+            ),
+        },
+    )
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["missing-description"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    findings = output["findings"]
+    assert [finding["check"] for finding in findings] == [
+        "missing-description",
+        "missing-description",
+    ]
+    assert all(finding["severity"] == "low" for finding in findings)
+    firewall_finding = next(
+        finding for finding in findings if finding["evidence"]["ruleName"] == "undocumented"
+    )
+    assert firewall_finding["evidence"]["fields"] == ["description"]
+    assert "not a security violation" in firewall_finding["evidence"]["detail"]
+    nat_finding = next(
+        finding for finding in findings if finding["evidence"]["objectName"] == "nat-undocumented"
+    )
+    assert nat_finding["evidence"]["objectType"] == "nat-rule"
+    assert nat_finding["evidence"]["fields"] == ["description"]
+    assert nat_finding["evidence"]["ruleName"] is None
+    assert output["notVerifiable"] == []
+    assert output["unusedObjectCoverage"] is None
+
+
+async def test_missing_description_is_not_verifiable_when_the_rule_scan_is_truncated(
+    router: Any,
+) -> None:
+    install(
+        router,
+        {
+            RULES_V4: truncated_page([firewall_rule(name="undocumented")]),
+            NAT_V4: truncated_page([nat_rule(name="nat-undocumented")]),
+        },
+    )
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["missing-description"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    assert output["findings"]
+    reasons = [
+        entry["reason"]
+        for entry in output["notVerifiable"]
+        if entry["check"] == "missing-description"
+    ]
+    assert any("firewall-rule scan was truncated" in reason for reason in reasons)
+    assert any("NAT-rule scan was truncated" in reason for reason in reasons)
+
+
+async def test_name_length_checks_firewall_webui_limit_and_nat_api_limit(
+    router: Any,
+) -> None:
+    install(
+        router,
+        {
+            RULES_V4: page(
+                [
+                    firewall_rule(name="r" * 50),
+                    firewall_rule(name="r" * 51),
+                ]
+            ),
+            NAT_V4: page(
+                [
+                    nat_rule(name="n" * 51),
+                    nat_rule(name="n" * 60),
+                    nat_rule(name="n" * 61),
+                ]
+            ),
+        },
+    )
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["name-length"], "ip_family": "ipv4"},
+    )
+
+    findings = result.structured_content["findings"]
+    assert [finding["check"] for finding in findings] == ["name-length", "name-length"]
+    firewall_finding = next(
+        finding for finding in findings if finding["evidence"]["ruleName"] is not None
+    )
+    assert firewall_finding["evidence"]["ruleName"] == "r" * 51
+    assert firewall_finding["evidence"]["fields"] == ["name"]
+    assert "50-character WebUI edit limit" in firewall_finding["summary"]
+    nat_finding = next(
+        finding for finding in findings if finding["evidence"]["objectType"] == "nat-rule"
+    )
+    assert nat_finding["evidence"]["objectName"] == "n" * 61
+    assert "60-character API name limit" in nat_finding["summary"]
+    # A 51-60 character NAT name is allowed by the contract and no shorter WebUI limit is
+    # proven for NAT rules, so it must not be reported.
+    assert all(finding["evidence"]["objectName"] != "n" * 51 for finding in findings)
+
+
+async def test_name_length_truncated_rule_scan_is_not_verifiable(router: Any) -> None:
+    install(
+        router,
+        {
+            RULES_V4: truncated_page([firewall_rule(name="r" * 51)]),
+        },
+    )
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["name-length"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    assert output["findings"]
+    assert any(
+        entry["check"] == "name-length" and "truncated" in entry["reason"]
+        for entry in output["notVerifiable"]
+    )
+
+
+async def test_duplicate_address_reports_exact_normalized_equivalence(router: Any) -> None:
+    install(
+        router,
+        {
+            ADDR_V4: page(
+                [
+                    ipv4_address(name="a1", ipv4Address="10.0.0.5"),
+                    ipv4_address(name="a2", ipv4Address="10.0.0.5", id=UUID_2),
+                    ipv4_address(name="single", ipv4Address="10.0.0.8"),
+                    {
+                        "id": UUID,
+                        "name": "net-single",
+                        "type": "ipv4Network",
+                        "ipv4NetworkAddress": "10.0.0.8",
+                        "cidr": 31,
+                    },
+                    {
+                        "id": UUID,
+                        "name": "net-a",
+                        "type": "ipv4Network",
+                        "ipv4NetworkAddress": "10.1.0.0",
+                        "cidr": 24,
+                    },
+                    {
+                        "id": UUID_2,
+                        "name": "net-b",
+                        "type": "ipv4Network",
+                        "ipv4NetworkAddress": "10.1.0.1",
+                        "cidr": 24,
+                    },
+                    {
+                        "id": UUID,
+                        "name": "rng-a",
+                        "type": "ipv4Range",
+                        "ipv4AddressStart": "10.2.0.1",
+                        "ipv4AddressEnd": "10.2.0.10",
+                    },
+                    {
+                        "id": UUID_2,
+                        "name": "rng-b",
+                        "type": "ipv4Range",
+                        "ipv4AddressStart": "10.2.0.1",
+                        "ipv4AddressEnd": "10.2.0.10",
+                    },
+                    {
+                        "id": UUID,
+                        "name": "list-a",
+                        "type": "ipv4List",
+                        "ipv4Addresses": ["10.3.0.1", "10.3.0.2"],
+                    },
+                    {
+                        "id": UUID_2,
+                        "name": "list-b",
+                        "type": "ipv4List",
+                        "ipv4Addresses": ["10.3.0.2", "10.3.0.1"],
+                    },
+                ]
+            ),
+            ADDR_FQDN: page(
+                [
+                    fqdn_address("fq-a", "example.com"),
+                    fqdn_address("fq-b", "example.com", id=UUID_2),
+                ]
+            ),
+        },
+    )
+
+    result = await call_tool("audit_firewall_rules", {"checks": ["duplicate-address"]})
+
+    output = result.structured_content
+    findings = output["findings"]
+    assert {finding["check"] for finding in findings} == {"duplicate-address"}
+    assert {finding["evidence"]["objectName"] for finding in findings} == {
+        "a1",
+        "net-a",
+        "rng-a",
+        "list-a",
+        "fq-a",
+    }
+    assert all(finding["severity"] == "low" for finding in findings)
+    assert all(
+        "candidates for consolidation" in finding["evidence"]["detail"]
+        and "not an instruction to delete" in finding["evidence"]["detail"]
+        for finding in findings
+    )
+    by_name = {finding["evidence"]["objectName"]: finding for finding in findings}
+    assert by_name["a1"]["evidence"]["fields"] == ["type", "ipv4Address"]
+    assert by_name["net-a"]["evidence"]["fields"] == [
+        "type",
+        "ipv4NetworkAddress",
+        "cidr",
+    ]
+    assert by_name["fq-a"]["evidence"]["fields"] == ["fqdn"]
+    assert by_name["fq-a"]["evidence"]["ipFamily"] is None
+    assert "net-single" not in by_name
+    assert "single" not in by_name
+    assert output["notVerifiable"] == []
+    assert any("0 object(s) excluded" in note for note in output["notes"])
+
+
+async def test_duplicate_address_excludes_built_in_objects(router: Any) -> None:
+    install(
+        router,
+        {
+            ADDR_V4: page(
+                [
+                    ipv4_address(name="##DUP1", ipv4Address="10.9.9.9"),
+                    ipv4_address(name="##DUP2", ipv4Address="10.9.9.9", id=UUID_2),
+                ]
+            )
+        },
+    )
+
+    result = await call_tool(
+        "audit_firewall_rules", {"checks": ["duplicate-address"], "ip_family": "ipv4"}
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    assert any("2 object(s) excluded" in note for note in output["notes"])
+
+
+async def test_duplicate_address_is_not_verifiable_when_the_scan_is_truncated(
+    router: Any,
+) -> None:
+    install(
+        router,
+        {
+            ADDR_V4: truncated_page(
+                [
+                    ipv4_address(name="a1", ipv4Address="10.0.0.5"),
+                    ipv4_address(name="a2", ipv4Address="10.0.0.5", id=UUID_2),
+                ]
+            )
+        },
+    )
+
+    result = await call_tool(
+        "audit_firewall_rules", {"checks": ["duplicate-address"], "ip_family": "ipv4"}
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    assert output["scan"]["truncated"] is True
+    assert any(
+        entry["check"] == "duplicate-address" and "truncated" in entry["reason"]
+        for entry in output["notVerifiable"]
+    )
+
+
+async def test_duplicate_address_reports_an_uncomputable_definition(router: Any) -> None:
+    install(
+        router,
+        {
+            ADDR_FQDN: page([{"id": UUID, "name": "bad-fqdn"}]),
+        },
+    )
+
+    result = await call_tool(
+        "audit_firewall_rules", {"checks": ["duplicate-address"], "ip_family": "ipv4"}
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    entry = next(item for item in output["notVerifiable"] if item["check"] == "duplicate-address")
+    assert entry["subjects"] == ["bad-fqdn"]
+    assert "normalized definition" in entry["reason"]
+
+
+async def test_duplicate_name_reports_within_one_collection_only(router: Any) -> None:
+    install(
+        router,
+        {
+            ADDR_V4: page(
+                [
+                    ipv4_address(name="dup", ipv4Address="10.0.0.1"),
+                    ipv4_address(name="dup", ipv4Address="10.0.0.2", id=UUID_2),
+                    ipv4_address(name="shared", ipv4Address="10.0.0.3"),
+                    ipv4_address(name="Case", ipv4Address="10.0.0.4"),
+                    ipv4_address(name="case", ipv4Address="10.0.0.6"),
+                ]
+            ),
+            ADDR_V6: page(
+                [
+                    ipv6_address(name="shared"),
+                    ipv6_address(name="v6-dup", ipv6Address="2001:db8::1"),
+                    ipv6_address(name="v6-dup", ipv6Address="2001:db8::2", id=UUID_2),
+                ]
+            ),
+            SERVICES: page(
+                [
+                    service(
+                        "svc-dup",
+                        services=[{"protocol": "tcp", "destinationPort": {"from": 80, "to": 80}}],
+                    ),
+                    service(
+                        "svc-dup",
+                        services=[{"protocol": "tcp", "destinationPort": {"from": 443, "to": 443}}],
+                    ),
+                ]
+            ),
+        },
+    )
+
+    result = await call_tool("audit_firewall_rules", {"checks": ["duplicate-name"]})
+
+    output = result.structured_content
+    findings = output["findings"]
+    assert {finding["check"] for finding in findings} == {"duplicate-name"}
+    keys = {
+        (finding["evidence"]["objectName"], finding["evidence"]["objectType"])
+        for finding in findings
+    }
+    assert keys == {
+        ("dup", "address"),
+        ("v6-dup", "address"),
+        ("svc-dup", "service"),
+    }
+    assert all(finding["severity"] == "low" for finding in findings)
+    assert all(finding["evidence"]["fields"] == ["name"] for finding in findings)
+    assert all("candidate for review" in finding["evidence"]["detail"] for finding in findings)
+    assert output["notVerifiable"] == []
+
+
+async def test_duplicate_name_excludes_built_in_objects(router: Any) -> None:
+    install(
+        router,
+        {
+            ADDR_V4: page(
+                [
+                    ipv4_address(name="##DUP", ipv4Address="10.0.0.1"),
+                    ipv4_address(name="##DUP", ipv4Address="10.0.0.2", id=UUID_2),
+                ]
+            )
+        },
+    )
+
+    result = await call_tool(
+        "audit_firewall_rules", {"checks": ["duplicate-name"], "ip_family": "ipv4"}
+    )
+
+    assert result.structured_content["findings"] == []
+
+
+async def test_duplicate_name_is_not_verifiable_when_the_scan_is_truncated(
+    router: Any,
+) -> None:
+    install(
+        router,
+        {
+            SERVICES: truncated_page(
+                [
+                    service("svc-dup"),
+                    service("svc-dup"),
+                ]
+            )
+        },
+    )
+
+    result = await call_tool(
+        "audit_firewall_rules", {"checks": ["duplicate-name"], "ip_family": "ipv4"}
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    assert any(
+        entry["check"] == "duplicate-name" and "truncated" in entry["reason"]
+        for entry in output["notVerifiable"]
+    )
+
+
+async def test_address_internal_conflict_passes_without_equivalent_definitions(
+    router: Any,
+) -> None:
+    install(
+        router,
+        {
+            ADDR_V4: page(
+                [
+                    ipv4_address(name="a", ipv4Address="10.0.0.1"),
+                    ipv4_address(name="b", ipv4Address="10.0.0.2", id=UUID_2),
+                ]
+            )
+        },
+    )
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["address-internal-conflict"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    assert output["notVerifiable"] == []
+
+
+async def test_address_internal_conflict_is_not_verifiable_without_the_projection_field(
+    router: Any,
+) -> None:
+    install(
+        router,
+        {
+            ADDR_V4: page(
+                [
+                    ipv4_address(name="a", ipv4Address="10.0.0.1"),
+                    ipv4_address(name="b", ipv4Address="10.0.0.1", id=UUID_2),
+                ]
+            )
+        },
+    )
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["address-internal-conflict"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    entries = [
+        entry for entry in output["notVerifiable"] if entry["check"] == "address-internal-conflict"
+    ]
+    assert len(entries) == 1
+    assert "is_internal" in entries[0]["reason"]
+    assert entries[0]["subjects"] == ["a", "b"]
+    assert entries[0]["subjectCount"] == 2
+    assert any("is_internal" in note for note in output["notes"])
+
+
+async def test_address_internal_conflict_truncated_scan_is_not_verifiable(router: Any) -> None:
+    install(
+        router,
+        {
+            ADDR_V4: truncated_page(
+                [
+                    ipv4_address(name="a", ipv4Address="10.0.0.1"),
+                    ipv4_address(name="b", ipv4Address="10.0.0.1", id=UUID_2),
+                ]
+            )
+        },
+    )
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["address-internal-conflict"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    assert any(
+        entry["check"] == "address-internal-conflict" and "truncated" in entry["reason"]
+        for entry in output["notVerifiable"]
+    )
+
+
+def test_address_internal_conflict_logic_with_evidence() -> None:
+    from sophos_firewall_mcp.tools.audit.firewall_rules import (
+        _check_address_internal_conflict,
+        _Findings,
+        _internal_value_conflict,
+        _Unverifiable,
+    )
+    from sophos_firewall_mcp.tools.audit.shared import _Budget, _ObjectEntry
+
+    assert _internal_value_conflict([True, False]) is True
+    assert _internal_value_conflict([True, True]) is False
+    assert _internal_value_conflict([True, None]) is None
+    assert _internal_value_conflict([]) is None
+
+    entries = [
+        _ObjectEntry(
+            "a",
+            UUID,
+            "address",
+            "ipv4",
+            definition_key=("ipv4Address", "10.0.0.1"),
+        ),
+        _ObjectEntry(
+            "b",
+            UUID_2,
+            "address",
+            "ipv4",
+            definition_key=("ipv4Address", "10.0.0.1"),
+        ),
+    ]
+    findings = _Findings(100)
+    unverifiable = _Unverifiable()
+    _check_address_internal_conflict(
+        entries,
+        _Budget(),
+        findings,
+        unverifiable,
+        internal_values={"a": True, "b": False},
+    )
+    models = findings.finalize()
+    assert [finding.check for finding in models] == ["address-internal-conflict"]
+    assert models[0].severity == "medium"
+    assert "conflicting is_internal" in models[0].summary
+    assert unverifiable.models() == []
+
+    findings = _Findings(100)
+    unverifiable = _Unverifiable()
+    _check_address_internal_conflict(
+        entries,
+        _Budget(),
+        findings,
+        unverifiable,
+        internal_values={"a": True, "b": True},
+    )
+    assert findings.finalize() == []
+    assert unverifiable.models() == []
+
+    findings = _Findings(100)
+    unverifiable = _Unverifiable()
+    _check_address_internal_conflict(
+        entries,
+        _Budget(),
+        findings,
+        unverifiable,
+        internal_values={"a": None, "b": True},
+    )
+    assert findings.finalize() == []
+    assert unverifiable.models()[0].check == "address-internal-conflict"
+
+
+async def test_duplicate_service_uses_normalized_protocol_and_ports(router: Any) -> None:
+    install(
+        router,
+        {
+            SERVICES: page(
+                [
+                    service(
+                        "HTTP-A",
+                        services=[{"protocol": "tcp", "destinationPort": {"from": 80, "to": 80}}],
+                    ),
+                    service(
+                        "HTTP-B",
+                        services=[
+                            {
+                                "protocol": "tcp",
+                                "sourcePort": {"from": 1, "to": 65535},
+                                "destinationPort": {"to": 80},
+                            }
+                        ],
+                    ),
+                    service(
+                        "HTTP-C",
+                        services=[{"protocol": "tcp", "destinationPort": {"from": 80, "to": 81}}],
+                    ),
+                    service(
+                        "UDP-A",
+                        services=[{"protocol": "udp", "destinationPort": {"from": 53, "to": 53}}],
+                    ),
+                    service(
+                        "UDP-B",
+                        services=[{"protocol": "udp", "destinationPort": {"from": 53, "to": 53}}],
+                    ),
+                    service("IP-A", type="ip", services=[{"ipProtocol": "gre"}]),
+                    service("IP-B", type="ip", services=[{"ipProtocol": "gre"}]),
+                    service(
+                        "ICMP-A",
+                        type="icmp",
+                        services=[{"icmpType": "echoRequest", "icmpCode": "noCode"}],
+                    ),
+                    service(
+                        "ICMP-B",
+                        type="icmp",
+                        services=[{"icmpType": "echoRequest", "icmpCode": "noCode"}],
+                    ),
+                    service(
+                        "ICMP6-A",
+                        type="icmpv6",
+                        services=[{"icmpv6Type": "echoRequest", "icmpv6Code": "noCode"}],
+                    ),
+                    service(
+                        "ICMP6-B",
+                        type="icmpv6",
+                        services=[{"icmpv6Type": "echoRequest", "icmpv6Code": "noCode"}],
+                    ),
+                    service(
+                        "SameName",
+                        services=[
+                            {"protocol": "tcp", "destinationPort": {"from": 8080, "to": 8080}}
+                        ],
+                    ),
+                    service(
+                        "SameName",
+                        services=[
+                            {"protocol": "tcp", "destinationPort": {"from": 8081, "to": 8081}}
+                        ],
+                    ),
+                ]
+            )
+        },
+    )
+
+    result = await call_tool("audit_firewall_rules", {"checks": ["duplicate-service"]})
+
+    output = result.structured_content
+    findings = output["findings"]
+    assert {finding["check"] for finding in findings} == {"duplicate-service"}
+    assert {finding["evidence"]["objectName"] for finding in findings} == {
+        "HTTP-A",
+        "UDP-A",
+        "IP-A",
+        "ICMP-A",
+        "ICMP6-A",
+    }
+    assert all(finding["severity"] == "low" for finding in findings)
+    assert all(finding["evidence"]["objectType"] == "service" for finding in findings)
+    assert all(
+        "candidates for consolidation" in finding["evidence"]["detail"]
+        and "not an instruction to delete" in finding["evidence"]["detail"]
+        for finding in findings
+    )
+    assert all(
+        finding["evidence"]["objectName"] not in {"HTTP-C", "SameName"} for finding in findings
+    )
+    assert output["notVerifiable"] == []
+
+
+async def test_duplicate_service_classifies_unverifiable_built_in_status_as_info(
+    router: Any,
+) -> None:
+    epoch = {"createdAt": "1970-01-01T00:00:00Z", "updatedAt": "1970-01-01T00:00:00Z"}
+    install(
+        router,
+        {
+            SERVICES: page(
+                [
+                    dict(service("EPOCH-A"), **epoch),
+                    dict(service("EPOCH-B"), **epoch),
+                    service("#SYS-A"),
+                    service("#SYS-B"),
+                ]
+            )
+        },
+    )
+
+    result = await call_tool("audit_firewall_rules", {"checks": ["duplicate-service"]})
+
+    findings = result.structured_content["findings"]
+    assert len(findings) == 1
+    assert findings[0]["evidence"]["objectName"] == "EPOCH-A"
+    assert findings[0]["severity"] == "info"
+    assert "Built-in status cannot be established" in findings[0]["evidence"]["detail"]
+    assert any("epoch sentinel" in note for note in result.structured_content["notes"])
+
+
+async def test_duplicate_service_is_not_verifiable_when_the_scan_is_truncated(
+    router: Any,
+) -> None:
+    install(router, {SERVICES: truncated_page([service("HTTP-A"), service("HTTP-B")])})
+
+    result = await call_tool("audit_firewall_rules", {"checks": ["duplicate-service"]})
+
+    output = result.structured_content
+    assert output["findings"] == []
+    assert any(
+        entry["check"] == "duplicate-service" and "truncated" in entry["reason"]
+        for entry in output["notVerifiable"]
+    )
+
+
+def _alignment_base() -> dict[str, Any]:
+    return {
+        ZONES: page([zone("LAN", "lan"), zone("WAN", "wan"), zone("DMZ", "dmz")]),
+        INTERFACES: page(
+            [
+                interface("Port1", "LAN", "10.0.0.1", 24),
+                interface("Port2", "WAN", "203.0.113.1", 24),
+                interface("Port3", "DMZ", "10.10.10.1", 24),
+            ]
+        ),
+        ADDR_V4: page(
+            [
+                ipv4_address(name="lan-host", ipv4Address="10.0.0.5"),
+                ipv4_address(name="wan-host", ipv4Address="203.0.113.5", id=UUID_2),
+                ipv4_address(name="dmz-host", ipv4Address="10.10.10.5"),
+                ipv4_address(name="#Port2", ipv4Address="203.0.113.1", id=UUID_2),
+            ]
+        ),
+    }
+
+
+async def test_zone_network_alignment_reports_a_destination_zone_mismatch(
+    router: Any,
+) -> None:
+    collections = _alignment_base()
+    collections[RULES_V4] = page(
+        [
+            firewall_rule(
+                name="bad-dest",
+                destinationZones={"zones": [{"name": "LAN"}]},
+                destinationNetworks={"ipv4Addresses": [{"name": "wan-host"}]},
+            )
+        ]
+    )
+    install(router, collections)
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["zone-network-alignment"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    findings = output["findings"]
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding["check"] == "zone-network-alignment"
+    assert finding["severity"] == "medium"
+    assert finding["evidence"]["ruleName"] == "bad-dest"
+    assert finding["evidence"]["objectName"] == "wan-host"
+    assert finding["evidence"]["objectType"] == "address"
+    assert finding["evidence"]["ipFamily"] == "ipv4"
+    assert finding["evidence"]["fields"] == ["destinationZones", "destinationNetworks"]
+    assert "resolves to zone 'WAN'" in finding["summary"]
+    assert "destination NAT rule" in finding["evidence"]["detail"]
+    assert output["notVerifiable"] == []
+
+
+async def test_zone_network_alignment_accepts_a_matching_zone(router: Any) -> None:
+    collections = _alignment_base()
+    collections[RULES_V4] = page(
+        [
+            firewall_rule(
+                name="good-dest",
+                destinationZones={"zones": [{"name": "WAN"}]},
+                destinationNetworks={"ipv4Addresses": [{"name": "wan-host"}]},
+            ),
+            firewall_rule(
+                name="good-local",
+                destinationZones={"zones": [{"name": "LAN"}]},
+                destinationNetworks={"ipv4Addresses": [{"name": "lan-host"}]},
+            ),
+        ]
+    )
+    install(router, collections)
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["zone-network-alignment"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    assert output["notVerifiable"] == []
+
+
+async def test_zone_network_alignment_accounts_for_destination_nat(router: Any) -> None:
+    collections = _alignment_base()
+    collections[RULES_V4] = page(
+        [
+            firewall_rule(
+                name="published-service",
+                destinationZones={"zones": [{"name": "DMZ"}]},
+                destinationNetworks={"ipv4Addresses": [{"name": "#Port2"}]},
+            )
+        ]
+    )
+    collections[NAT_V4] = page(
+        [
+            nat_rule(
+                name="dnat",
+                originalDestinationNetworks={"ipv4Addresses": [{"name": "#Port2"}]},
+                translatedDestination={"ipv4Address": {"name": "dmz-host"}},
+            )
+        ]
+    )
+    install(router, collections)
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["zone-network-alignment"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    assert output["notVerifiable"] == []
+
+
+async def test_zone_network_alignment_reports_mismatch_when_nat_does_not_align(
+    router: Any,
+) -> None:
+    collections = _alignment_base()
+    collections[RULES_V4] = page(
+        [
+            firewall_rule(
+                name="bad-dest",
+                destinationZones={"zones": [{"name": "DMZ"}]},
+                destinationNetworks={"ipv4Addresses": [{"name": "#Port2"}]},
+            )
+        ]
+    )
+    collections[NAT_V4] = page(
+        [
+            nat_rule(
+                name="dnat",
+                originalDestinationNetworks={"ipv4Addresses": [{"name": "#Port2"}]},
+                translatedDestination={"ipv4Address": {"name": "lan-host"}},
+            )
+        ]
+    )
+    install(router, collections)
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["zone-network-alignment"], "ip_family": "ipv4"},
+    )
+
+    findings = result.structured_content["findings"]
+    assert len(findings) == 1
+    assert findings[0]["evidence"]["ruleName"] == "bad-dest"
+    assert findings[0]["evidence"]["objectName"] == "#Port2"
+
+
+async def test_zone_network_alignment_reports_a_source_zone_mismatch(router: Any) -> None:
+    collections = _alignment_base()
+    collections[RULES_V4] = page(
+        [
+            firewall_rule(
+                name="bad-source",
+                sourceZones={"zones": [{"name": "WAN"}]},
+                sourceNetworks={"ipv4Addresses": [{"name": "lan-host"}]},
+            )
+        ]
+    )
+    install(router, collections)
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["zone-network-alignment"], "ip_family": "ipv4"},
+    )
+
+    findings = result.structured_content["findings"]
+    assert len(findings) == 1
+    assert findings[0]["evidence"]["fields"] == ["sourceZones", "sourceNetworks"]
+    assert "NAT does not change source-zone determination" in findings[0]["evidence"]["detail"]
+
+
+async def test_zone_network_alignment_reports_address_groups(router: Any) -> None:
+    collections = _alignment_base()
+    collections[RULES_V4] = page(
+        [
+            firewall_rule(
+                name="bad-group",
+                destinationZones={"zones": [{"name": "LAN"}]},
+                destinationNetworks={"ipv4Groups": [{"name": "wan-group"}]},
+            )
+        ]
+    )
+    collections[GROUP_V4] = page([ipv4_group(name="wan-group", members=("wan-host",))])
+    install(router, collections)
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["zone-network-alignment"], "ip_family": "ipv4"},
+    )
+
+    findings = result.structured_content["findings"]
+    assert len(findings) == 1
+    assert findings[0]["evidence"]["objectName"] == "wan-group"
+    assert findings[0]["evidence"]["objectType"] == "address-group"
+
+
+async def test_zone_network_alignment_is_not_verifiable_for_fqdn_selection(
+    router: Any,
+) -> None:
+    collections = _alignment_base()
+    collections[RULES_V4] = page(
+        [
+            firewall_rule(
+                name="fqdn-rule",
+                destinationZones={"zones": [{"name": "LAN"}]},
+                destinationNetworks={"fqdnAddresses": [{"name": "example.com"}]},
+            )
+        ]
+    )
+    install(router, collections)
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["zone-network-alignment"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    entries = [
+        entry for entry in output["notVerifiable"] if entry["check"] == "zone-network-alignment"
+    ]
+    assert any("FQDN" in entry["reason"] for entry in entries)
+    assert any("example.com" in entry["subjects"] for entry in entries)
+
+
+async def test_zone_network_alignment_is_not_verifiable_for_unresolved_membership(
+    router: Any,
+) -> None:
+    collections = _alignment_base()
+    collections[ADDR_V4] = page(
+        [
+            ipv4_address(name="lan-host", ipv4Address="10.0.0.5"),
+            ipv4_address(name="remote-host", ipv4Address="198.51.100.5", id=UUID_2),
+        ]
+    )
+    collections[RULES_V4] = page(
+        [
+            firewall_rule(
+                name="remote-rule",
+                destinationZones={"zones": [{"name": "LAN"}]},
+                destinationNetworks={"ipv4Addresses": [{"name": "remote-host"}]},
+            ),
+            firewall_rule(
+                name="broken-group-rule",
+                destinationZones={"zones": [{"name": "LAN"}]},
+                destinationNetworks={"ipv4Groups": [{"name": "broken-group"}]},
+            ),
+        ]
+    )
+    collections[GROUP_V4] = page([ipv4_group(name="broken-group", members=("missing-host",))])
+    install(router, collections)
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["zone-network-alignment"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    entries = [
+        entry for entry in output["notVerifiable"] if entry["check"] == "zone-network-alignment"
+    ]
+    assert any("does not map unambiguously" in entry["reason"] for entry in entries)
+    assert any("missing from the scanned" in entry["reason"] for entry in entries)
+    subjects = {subject for entry in entries for subject in entry["subjects"]}
+    assert {"remote-host", "broken-group"} <= subjects
+
+
+async def test_zone_network_alignment_is_not_verifiable_for_dynamic_interface_data(
+    router: Any,
+) -> None:
+    collections = _alignment_base()
+    collections[INTERFACES] = page(
+        [
+            interface("Port1", "LAN", "10.0.0.1", 24),
+            {
+                "id": UUID,
+                "name": "Port2",
+                "type": "physical",
+                "zone": {"name": "WAN"},
+                "ipv4": {
+                    "assignmentType": "dhcp",
+                    "ipv4Address": "203.0.113.1",
+                    "cidr": 24,
+                },
+            },
+        ]
+    )
+    collections[RULES_V4] = page(
+        [
+            firewall_rule(
+                name="dynamic-rule",
+                destinationZones={"zones": [{"name": "LAN"}]},
+                destinationNetworks={"ipv4Addresses": [{"name": "wan-host"}]},
+            )
+        ]
+    )
+    install(router, collections)
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["zone-network-alignment"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    assert any(
+        entry["check"] == "zone-network-alignment"
+        and "does not map unambiguously" in entry["reason"]
+        for entry in output["notVerifiable"]
+    )
+
+
+async def test_zone_network_alignment_is_not_verifiable_for_overlapping_zones(
+    router: Any,
+) -> None:
+    collections = _alignment_base()
+    collections[INTERFACES] = page(
+        [
+            interface("Port1", "LAN", "10.0.0.1", 24),
+            interface("Port2", "WAN", "10.0.0.2", 24),
+        ]
+    )
+    collections[ADDR_V4] = page([ipv4_address(name="lan-host", ipv4Address="10.0.0.5")])
+    collections[RULES_V4] = page(
+        [
+            firewall_rule(
+                name="overlap-rule",
+                destinationZones={"zones": [{"name": "LAN"}]},
+                destinationNetworks={"ipv4Addresses": [{"name": "lan-host"}]},
+            )
+        ]
+    )
+    install(router, collections)
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["zone-network-alignment"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    assert any(
+        entry["check"] == "zone-network-alignment"
+        and "does not map unambiguously" in entry["reason"]
+        for entry in output["notVerifiable"]
+    )
+
+
+async def test_zone_network_alignment_is_not_verifiable_when_nat_is_unresolved(
+    router: Any,
+) -> None:
+    collections = _alignment_base()
+    collections[RULES_V4] = page(
+        [
+            firewall_rule(
+                name="nat-rule",
+                destinationZones={"zones": [{"name": "LAN"}]},
+                destinationNetworks={"ipv4Addresses": [{"name": "wan-host"}]},
+            )
+        ]
+    )
+    collections[NAT_V4] = page(
+        [
+            nat_rule(
+                name="dnat",
+                originalDestinationNetworks={"any": True},
+                translatedDestination={"fqdnAddress": {"name": "internal.example.com"}},
+            )
+        ]
+    )
+    install(router, collections)
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["zone-network-alignment"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    entries = [
+        entry for entry in output["notVerifiable"] if entry["check"] == "zone-network-alignment"
+    ]
+    assert any("destination NAT rule" in entry["reason"] for entry in entries)
+
+
+async def test_zone_network_alignment_ignores_disabled_rules_and_reports_unknown_zones(
+    router: Any,
+) -> None:
+    collections = _alignment_base()
+    collections[RULES_V4] = page(
+        [
+            firewall_rule(
+                name="disabled-mismatch",
+                enabled=False,
+                destinationZones={"zones": [{"name": "LAN"}]},
+                destinationNetworks={"ipv4Addresses": [{"name": "wan-host"}]},
+            ),
+            firewall_rule(
+                name="unknown-zone",
+                destinationZones={"zones": [{"name": "MYSTERY"}]},
+                destinationNetworks={"ipv4Addresses": [{"name": "wan-host"}]},
+            ),
+        ]
+    )
+    install(router, collections)
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["zone-network-alignment"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    entries = [
+        entry for entry in output["notVerifiable"] if entry["check"] == "zone-network-alignment"
+    ]
+    assert any("configured zone list" in entry["reason"] for entry in entries)
+    assert any("unknown-zone" in entry["subjects"] for entry in entries)
+
+
+async def test_zone_network_alignment_truncated_scan_is_not_verifiable(router: Any) -> None:
+    collections = _alignment_base()
+    collections[RULES_V4] = page(
+        [
+            firewall_rule(
+                name="bad-dest",
+                destinationZones={"zones": [{"name": "LAN"}]},
+                destinationNetworks={"ipv4Addresses": [{"name": "wan-host"}]},
+            )
+        ]
+    )
+    collections[NAT_V4] = truncated_page([nat_rule(name="dnat")])
+    install(router, collections)
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["zone-network-alignment"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    assert output["scan"]["truncated"] is True
+    assert any(
+        entry["check"] == "zone-network-alignment" and "truncated" in entry["reason"]
+        for entry in output["notVerifiable"]
+    )
+
+
+async def test_unused_in_scanned_domains_exposes_scan_coverage(router: Any) -> None:
+    install(
+        router,
+        {
+            RULES_V4: page([firewall_rule(name="r1")]),
+            ADDR_V4: page([ipv4_address(name="orphan")]),
+        },
+    )
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["unused-in-scanned-domains"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    finding = output["findings"][0]
+    assert finding["check"] == "unused-in-scanned-domains"
+    assert "unreferenced in the scanned domains" in finding["summary"]
+    assert "not a claim that the object is globally unused" in finding["evidence"]["detail"]
+    coverage = output["unusedObjectCoverage"]
+    assert coverage["inspectedDomains"] == [
+        "firewall-rules-ipv4",
+        "firewall-rules-ipv6",
+        "nat-rules-ipv4",
+        "nat-rules-ipv6",
+        "address-groups-ipv4",
+        "address-groups-fqdn",
+        "service-groups",
+    ]
+    assert coverage["notInspectedDomains"] == [
+        "firewall-rule-exclusions",
+        "waf-rules",
+        "sdwan-routes-ipv4",
+        "sdwan-routes-ipv6",
+        "acl-exception-rules-ipv4",
+        "acl-exception-rules-ipv6",
+    ]
+    assert coverage["objectsInspected"] == 1
+    assert coverage["unreferencedCount"] == 1
+    assert coverage["truncated"] is False
+    assert any("does not claim global non-use" in note for note in output["notes"])
+
+
+async def test_unused_in_scanned_domains_marks_a_truncated_inventory(router: Any) -> None:
+    install(
+        router,
+        {
+            RULES_V4: page([firewall_rule(name="r1")]),
+            ADDR_V4: truncated_page([ipv4_address(name="orphan")]),
+        },
+    )
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["unused-in-scanned-domains"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    assert output["unusedObjectCoverage"]["truncated"] is True
+    assert any(
+        entry["check"] == "unused-in-scanned-domains" and "inventory" in entry["reason"]
+        for entry in output["notVerifiable"]
+    )
+
+
+async def test_unused_in_scanned_domains_truncated_rule_scan_is_not_verifiable(
+    router: Any,
+) -> None:
+    install(
+        router,
+        {
+            RULES_V4: truncated_page([firewall_rule(name="r1")]),
+        },
+    )
+
+    result = await call_tool(
+        "audit_firewall_rules",
+        {"checks": ["unused-in-scanned-domains"], "ip_family": "ipv4"},
+    )
+
+    output = result.structured_content
+    assert output["findings"] == []
+    assert output["unusedObjectCoverage"]["truncated"] is True
+    assert any(
+        entry["check"] == "unused-in-scanned-domains" and "truncated" in entry["reason"]
+        for entry in output["notVerifiable"]
+    )
+
+
+def test_audit_check_catalog_has_no_duplicates_or_forbidden_checks() -> None:
+    from sophos_firewall_mcp.models.audit import ALL_CHECKS
+    from sophos_firewall_mcp.prompts import AUDIT_CHECKS
+
+    assert len(ALL_CHECKS) == len(set(ALL_CHECKS))
+    assert tuple(AUDIT_CHECKS) == ALL_CHECKS
+    for forbidden in ("logging-disabled", "description-too-long"):
+        assert forbidden not in ALL_CHECKS
+    for required in (
+        "missing-description",
+        "name-length",
+        "unused-in-scanned-domains",
+        "duplicate-address",
+        "duplicate-name",
+        "address-internal-conflict",
+        "duplicate-service",
+        "zone-network-alignment",
+    ):
+        assert required in ALL_CHECKS
+
+
 async def test_all_checks_run_together_without_an_output_bound_error(router: Any) -> None:
     install(
         router,
@@ -939,7 +2246,8 @@ async def test_all_checks_run_together_without_an_output_bound_error(router: Any
         "disabled",
         "shadowed",
         "no-logging",
-        "unused-object",
+        "missing-description",
+        "unused-in-scanned-domains",
         "nat-without-rule",
         "unrestricted-service",
     }
@@ -948,9 +2256,16 @@ async def test_all_checks_run_together_without_an_output_bound_error(router: Any
         "disabled",
         "shadowed",
         "no-logging",
-        "unused-object",
+        "missing-description",
+        "name-length",
+        "unused-in-scanned-domains",
         "nat-without-rule",
         "unrestricted-service",
+        "duplicate-address",
+        "duplicate-name",
+        "address-internal-conflict",
+        "duplicate-service",
+        "zone-network-alignment",
     ]
     assert output["rulesExamined"] == 3
     assert output["natRulesExamined"] == 1
@@ -1006,7 +2321,7 @@ async def test_rule_name_filter_skips_non_rule_scoped_checks(router: Any) -> Non
 
     output = result.structured_content
     assert output["findings"] == []
-    assert "unused-object" not in output["checksRun"]
+    assert "unused-in-scanned-domains" not in output["checksRun"]
     assert "nat-without-rule" not in output["checksRun"]
     assert any("non-rule-scoped" in note for note in output["notes"])
 
@@ -2515,7 +3830,7 @@ async def test_audit_description_states_the_two_finding_shapes(router: Any) -> N
     assert "object- or NAT-scoped finding" in description
     assert "leaves the rule fields null" in description
 
-    # The published shape matches the description: an unused-object finding has no rule.
+    # The published shape matches the description: an unused-in-scanned-domains finding has no rule.
     install(
         router,
         {
@@ -2526,11 +3841,11 @@ async def test_audit_description_states_the_two_finding_shapes(router: Any) -> N
     )
 
     result = await call_tool(
-        "audit_firewall_rules", {"checks": ["unused-object"], "ip_family": "ipv4"}
+        "audit_firewall_rules", {"checks": ["unused-in-scanned-domains"], "ip_family": "ipv4"}
     )
 
     finding = result.structured_content["findings"][0]
-    assert finding["check"] == "unused-object"
+    assert finding["check"] == "unused-in-scanned-domains"
     assert finding["evidence"]["ruleName"] is None
     assert finding["evidence"]["ruleId"] is None
     assert finding["evidence"]["position"] is None

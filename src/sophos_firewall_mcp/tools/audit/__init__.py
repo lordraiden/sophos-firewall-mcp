@@ -13,7 +13,9 @@ Tool                                  Underlying audited reads (through adapters
                                       ``getAllFqdns``, ``getAllIpv4AddressGroups``,
                                       ``getAllIpv6AddressGroups``, ``getAllFqdnGroups``,
                                       ``getAllServices``, ``getAllServiceGroups``,
-                                      ``getAllZones`` (for the WAN-zone classification)
+                                      ``getAllZones`` (for the WAN-zone classification and
+                                      zone/network alignment), ``listNetworkInterfaces``
+                                      (for zone/network alignment)
 ``explain_connectivity``              ``listNetworkInterfaces``, ``getAllZones``,
                                       ``getAllFirewallRulesIpv4/Ipv6``,
                                       ``getAllNatRulesIpv4/Ipv6``, ``getGatewaysIpv4/Ipv6``,
@@ -125,20 +127,34 @@ def register_audit_tools(server: MCPServer[AppContext], *, read_only: bool) -> N
         name="audit_firewall_rules",
         title="Audit firewall rules",
         description=(
-            "Run seven evidence-based, read-only checks over the firewall rule base and return "
-            "bounded findings. Checks: any-any (enabled accept rule with any source and "
-            "destination, or any service); disabled (present but disabled); shadowed (a later "
-            "rule an earlier enabled rule fully covers, including exact duplicates); no-logging "
-            "(enabled accept/drop rule without traffic logging); unused-object (address or "
-            "service object referenced by no rule, NAT rule or group); nat-without-rule (NAT "
-            "rule linked to a firewall rule that does not exist; an unlinked NAT rule is not "
-            "reported, because an inbound DNAT publication and a plain source-NAT rule are "
-            "standalone); "
-            "unrestricted-service (enabled accept rule from a non-WAN zone to WAN with any "
-            "service). Inputs: optional ip_family, optional rule-name filter (it selects which "
-            "rule-scoped findings are reported; the rule base is still read in full so "
-            "shadowing follows real evaluation order) and optional checks. Returns at most 100 "
-            "findings, each with a check, a severity, a one-line summary and evidence. A "
+            "Run 14 evidence-based, read-only checks over the firewall and NAT rule bases and "
+            "the object inventory, returning bounded findings. Rule checks: any-any (enabled "
+            "accept rule with any source and destination, or any service); disabled (present "
+            "but disabled); shadowed (a later rule an earlier enabled rule fully covers, "
+            "including exact duplicates); no-logging (enabled accept/drop rule without traffic "
+            "logging); missing-description (firewall or NAT rule without a description: "
+            "documentation hygiene, not a security violation); name-length (firewall rule "
+            "name beyond the 50-character WebUI edit limit, or NAT rule name beyond the "
+            "60-character API maximum: hygiene, not a security violation); unrestricted-service "
+            "(enabled accept rule from a non-WAN zone to WAN with any service); "
+            "zone-network-alignment (enabled rule with an explicit zone and an explicit network "
+            "object that resolves unambiguously to a different configured zone, accounting for "
+            "destination NAT; FQDNs, unresolved groups, dynamic/incomplete interface data and "
+            "unresolved NAT are notVerifiable). NAT linkage: nat-without-rule (NAT rule linked "
+            "to a firewall rule that does not exist; an unlinked NAT rule is not reported, "
+            "because an inbound DNAT publication and a plain source-NAT rule are standalone). "
+            "Object hygiene: unused-in-scanned-domains (object unreferenced by the scanned "
+            "firewall rules, NAT rules and groups only; unusedObjectCoverage discloses inspected "
+            "and not-inspected domains); duplicate-address (non-built-in address objects with "
+            "the same normalized type and value; consolidation candidates, never delete "
+            "instructions); duplicate-name (same exact name within one API collection); "
+            "address-internal-conflict (reported notVerifiable because the projection exposes "
+            "no is_internal classification); duplicate-service (identical normalized protocol/"
+            "port parameters, not name similarity). Inputs: optional ip_family, optional "
+            "rule-name filter (it selects which rule-scoped findings are reported, including "
+            "NAT rule metadata by name; the rule base is still read in full so shadowing "
+            "follows real evaluation order) and optional checks. Returns at most 100 findings, "
+            "each with a check, a severity, a one-line summary and evidence. A "
             "rule-scoped finding carries rule name/id, evaluation position and IP family in "
             "its evidence; an object- or NAT-scoped finding carries object name/type instead "
             "and leaves the rule fields null. "

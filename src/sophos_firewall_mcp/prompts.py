@@ -8,7 +8,7 @@ real tools, the exact argument shape and the argument values, so a client that r
 it needs no other context.
 
 The prompts are read-only by construction: they only name read-only tools, and the audit
-and unused-object prompts say explicitly that nothing may be changed. They are registered
+and unused-in-scanned-domains prompts say explicitly that nothing may be changed. They are registered
 in both modes, because a read-only deployment is exactly where an audit is useful.
 
 A prompt is a workflow over concrete tools, so it is registered only when every tool it
@@ -55,15 +55,22 @@ class PromptArgumentError(ValueError):
     """
 
 
-#: The seven audit checks, in the order the audit tool documents them.
+#: The audit checks, in the order the audit tool documents them.
 AUDIT_CHECKS: tuple[str, ...] = (
     "any-any",
     "disabled",
     "shadowed",
     "no-logging",
-    "unused-object",
+    "missing-description",
+    "name-length",
+    "unused-in-scanned-domains",
     "nat-without-rule",
     "unrestricted-service",
+    "duplicate-address",
+    "duplicate-name",
+    "address-internal-conflict",
+    "duplicate-service",
+    "zone-network-alignment",
 )
 
 #: Object types ``find_object_usage`` accepts.
@@ -71,7 +78,7 @@ OBJECT_TYPES: tuple[str, ...] = ("address", "address-group", "service", "service
 
 #: The IP families ``audit_firewall_rules`` accepts. FQDN objects have no IP family, so the
 #: audit scan is left unfiltered for them: an FQDN object can be referenced by both rule
-#: families, and the unused-object check must see both.
+#: families, and the unused-in-scanned-domains check must see both.
 AUDIT_IP_FAMILIES: tuple[str, ...] = ("ipv4", "ipv6")
 
 #: The tools each prompt names, and therefore needs registered.
@@ -149,8 +156,7 @@ def _audit_message(
 
    {_request(payload)}
 
-   Omit `checks` to run all seven: any-any, disabled, shadowed, no-logging, unused-object,
-   nat-without-rule, unrestricted-service.
+   Omit `checks` to run all checks: {", ".join(AUDIT_CHECKS)}.
 {filter_note}
 2. Group the findings by severity (`high`, `medium`, `low`, `info`) and by check. Each
    finding carries `check`, `severity`, `summary` and `evidence`; a rule-scoped finding
@@ -162,7 +168,7 @@ def _audit_message(
      {_request({"ip_family": "ipv4", "id_or_name": "<rule name>"})}
    - a NAT finding: `nat_rule_get` with the same shape (the same `ip_family` and
      `id_or_name`)
-   - an unused-object finding: `find_object_usage` with
+   - an unused-in-scanned-domains finding: `find_object_usage` with
      {_request({"object_type": "address", "identifier": "<object name>"})}
 
 4. Report the count per check, the highest-severity items with their evidence, and every
@@ -228,8 +234,11 @@ def _explain_message(
 
 
 def _unused_message(object_type: str | None, ip_family: str | None) -> str:
-    """The unused-object instruction, with the caller's filters folded in."""
-    audit_payload: dict[str, object] = {"checks": ["unused-object"], "max_findings": 100}
+    """The unused-in-scanned-domains instruction, with the caller's filters folded in."""
+    audit_payload: dict[str, object] = {
+        "checks": ["unused-in-scanned-domains"],
+        "max_findings": 100,
+    }
     if ip_family in AUDIT_IP_FAMILIES:
         audit_payload["ip_family"] = ip_family
     usage_payload: dict[str, object] = {
@@ -257,8 +266,10 @@ def _unused_message(object_type: str | None, ip_family: str | None) -> str:
 
    {_request(audit_payload)}
 
-   The `unused-object` check reports an address or service object that no firewall rule,
-   NAT rule or group references.
+   The `unused-in-scanned-domains` check reports an address or service object that no
+   scanned firewall rule, NAT rule or group references; it is scoped to the scanned
+   domains and never claims global non-use. Read `unusedObjectCoverage` to see which
+   domains were inspected and which were not.
 {family_note}
 2. Confirm every candidate with `find_object_usage`:
 
@@ -297,7 +308,8 @@ def register_prompts(server: MCPServer[AppContext], *, available_tools: Iterable
             name="audit_firewall",
             title="Audit the firewall rule base",
             description=(
-                "Run the seven read-only rule-base checks, triage the findings by severity and "
+                "Run the read-only rule-base and object hygiene checks, triage the findings by "
+                "severity and "
                 "confirm the high-severity ones with the read tools."
             ),
         )
@@ -310,8 +322,8 @@ def register_prompts(server: MCPServer[AppContext], *, available_tools: Iterable
                 str | None,
                 Field(
                     description=(
-                        "Comma-separated subset of the seven checks: "
-                        f"{', '.join(AUDIT_CHECKS)}. Omit for all seven."
+                        "Comma-separated subset of the checks: "
+                        f"{', '.join(AUDIT_CHECKS)}. Omit for all checks."
                     )
                 ),
             ] = None,

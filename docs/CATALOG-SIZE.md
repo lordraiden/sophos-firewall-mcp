@@ -159,12 +159,35 @@ word `description` in the summary-member list, so input grows 201,023 → 201,03
 | Default (unset setting) | 113 | 201,036 | 0 | 43,167 | 19,430 | 263,633 |
 | With `--output-schemas` | 113 | 201,036 | 272,178 | 43,167 | 21,238 | 537,619 |
 
+**Issue #111 — audit hygiene checks.** `audit_firewall_rules` grew from 7 to 14 checks
+(`missing-description`, `name-length`, `duplicate-address`, `duplicate-name`,
+`address-internal-conflict`, `duplicate-service`, `zone-network-alignment`, and the renamed
+`unused-in-scanned-domains`), added the `unusedObjectCoverage` output model (five properties plus
+the top-level field), and raised the bounded `notes`/`notVerifiable` list limits. The tool
+description was rewritten to state the checks and their evidence limits; the other tools are
+unchanged. Measured on the implementation commit:
+
+| Surface | Tools | Input | Output | Descriptions | Envelope | Total wire line |
+|---|---:|---:|---:|---:|---:|---:|
+| Default (unset setting) | 113 | 201,189 | 0 | 44,323 | 19,430 | 264,942 |
+| With `--output-schemas` | 113 | 201,189 | 273,118 | 44,323 | 21,238 | 539,868 |
+
+**Delta against #106.** The default catalog grows by **+1,309 bytes (+0.5%)**: input
+201,036 → 201,189 (+153, the extended `AuditCheck` enum), descriptions 43,167 → 44,323
+(+1,156), output and envelope unchanged. With `--output-schemas` the catalog grows by
+**+2,249 bytes (+0.4%)**: output 272,178 → 273,118 (+940, the new output field/model and the
+extended check enum). The output slice remains under its 275,000-byte bound (273,118, 1,882
+bytes headroom) and the full-schema catalog remains under the 543,361-byte total budget
+(539,868, 3,493 bytes headroom). The published output property count moves from 4,131
+occurrences over 467 distinct names to 4,137 over 472, pinned in `tests/test_tool_surface.py`.
+
 **Output-schema cap.** `tests/test_catalog_size.py` bounds the output-schema slice separately
 because it is the largest component and the trim's main target. The bound moved from **260,000 to
 275,000 bytes** in 0.10.0 for the deliberate #93/#94/#98 additions; the measured output slice is
-**272,178 bytes** when published, leaving 2,822 bytes of headroom; the default publishes no output
-slice. The total budget stays at `MEASURED_CATALOG_BYTES = 493,965` with a 10% growth limit
-(543,361 bytes); the full-schema mode measures 537,619 and the default 263,633, both within it.
+**273,118 bytes** when published (after #111), leaving 1,882 bytes of headroom; the default
+publishes no output slice. The total budget stays at `MEASURED_CATALOG_BYTES = 493,965` with a 10%
+growth limit (543,361 bytes); the full-schema mode measures 539,868 and the default 264,942, both
+within it.
 
 The before/after table above is the historical comparison measured on the commit that introduced the
 output-schema trim (0.8.0); the 0.9.1 catalog was 494,055 bytes after its +36-byte description

@@ -70,6 +70,7 @@ __all__ = [
     "ScanReport",
     "ServiceSummary",
     "Severity",
+    "UnusedObjectCoverage",
     "UnverifiableCheck",
     "Verdict",
     "ZoneMatch",
@@ -94,14 +95,26 @@ MAX_TEXT = 400
 AddressFamily = Literal["ipv4", "ipv6", "fqdn"]
 
 #: The audit checks the tool performs. The order is the canonical output order.
+#:
+#: The list deliberately contains no duplicate check: ``logging-disabled`` is not repeated
+#: because ``no-logging`` already covers it, and ``description-too-long`` is not included
+#: because the projection validates descriptions at 255 characters and cannot preserve a
+#: longer value to inspect.
 AuditCheck = Literal[
     "any-any",
     "disabled",
     "shadowed",
     "no-logging",
-    "unused-object",
+    "missing-description",
+    "name-length",
+    "unused-in-scanned-domains",
     "nat-without-rule",
     "unrestricted-service",
+    "duplicate-address",
+    "duplicate-name",
+    "address-internal-conflict",
+    "duplicate-service",
+    "zone-network-alignment",
 ]
 
 #: Every audit check in canonical order.
@@ -110,9 +123,16 @@ ALL_CHECKS: tuple[AuditCheck, ...] = (
     "disabled",
     "shadowed",
     "no-logging",
-    "unused-object",
+    "missing-description",
+    "name-length",
+    "unused-in-scanned-domains",
     "nat-without-rule",
     "unrestricted-service",
+    "duplicate-address",
+    "duplicate-name",
+    "address-internal-conflict",
+    "duplicate-service",
+    "zone-network-alignment",
 )
 
 #: Finding severity. ``high`` is a directly exploitable exposure, ``medium`` a policy or
@@ -265,7 +285,7 @@ class UnverifiableCheck(_Output):
 class AuditFirewallRulesInput(_Input):
     """Input of ``audit_firewall_rules``.
 
-    ``checks`` defaults to all seven checks. ``rule_name_contains`` selects which
+    ``checks`` defaults to all checks. ``rule_name_contains`` selects which
     rule-scoped findings are reported; the rule base is still read in full so shadowing is
     evaluated in real evaluation order. ``max_findings`` is capped at 100.
     """
@@ -282,7 +302,7 @@ class AuditFirewallRulesInput(_Input):
     checks: list[AuditCheck] | None = Field(
         default=None,
         min_length=1,
-        description="Checks to run; omit for all seven. Duplicate checks are rejected.",
+        description="Checks to run; omit for all checks. Duplicate checks are rejected.",
     )
     max_findings: int = Field(
         default=MAX_FINDINGS,
@@ -299,6 +319,39 @@ class AuditFirewallRulesInput(_Input):
         if len(set(value)) != len(value):
             raise ValueError("checks must not contain duplicates")
         return value
+
+
+class UnusedObjectCoverage(_Output):
+    """Which reference domains the unused check inspected and which it did not.
+
+    The check reports an object as unreferenced only within the domains it actually
+    scanned; it never claims global non-use. ``inspectedDomains`` names the rule, NAT and
+    group collections whose references were read, ``notInspectedDomains`` names known
+    configuration domains that can also reference address or service objects but were not
+    scanned, and ``unreferencedCount`` is the number of candidates found before the output
+    bound was applied (zero when the reference scan was truncated before the check could
+    evaluate the references).
+    """
+
+    inspectedDomains: list[str] = Field(
+        default_factory=list,
+        max_length=16,
+        description="Rule, NAT and group collections whose references were scanned.",
+    )
+    notInspectedDomains: list[str] = Field(
+        default_factory=list,
+        max_length=16,
+        description="Known domains that can reference these objects but were not scanned.",
+    )
+    objectsInspected: int = Field(
+        default=0, ge=0, description="Address and service objects examined."
+    )
+    unreferencedCount: int = Field(
+        default=0, ge=0, description="Unreferenced objects found before output truncation."
+    )
+    truncated: bool = Field(
+        default=False, description="True when a scan relevant to the check was truncated."
+    )
 
 
 class AuditFirewallRulesOutput(_Output):
@@ -322,7 +375,7 @@ class AuditFirewallRulesOutput(_Output):
     )
     notVerifiable: list[UnverifiableCheck] = Field(
         default_factory=list,
-        max_length=20,
+        max_length=40,
         description="Checks the configuration could not support, with the missing evidence.",
     )
     rulesExamined: int = Field(default=0, ge=0, description="Firewall rules read and evaluated.")
@@ -330,9 +383,17 @@ class AuditFirewallRulesOutput(_Output):
         default=0, ge=0, description="NAT rules read for the linkage checks."
     )
     scan: ScanReport = Field(..., description="The bounded scan the findings are based on.")
+    unusedObjectCoverage: UnusedObjectCoverage | None = Field(
+        default=None,
+        description=(
+            "Scan coverage of the unused-in-scanned-domains check, when that check ran: the "
+            "inspected domains, the known uninspected reference domains and the candidate "
+            "count. Null when the check did not run."
+        ),
+    )
     notes: list[str] = Field(
         default_factory=list,
-        max_length=10,
+        max_length=32,
         description="Documented limitations that apply to this result.",
     )
 

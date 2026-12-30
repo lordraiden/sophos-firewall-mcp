@@ -235,6 +235,67 @@ router advertisements, multicast, mDNS, country groups).
 The full per-operation inventory, with the reason for every exclusion, is in
 [`docs/API-COVERAGE.md`](docs/API-COVERAGE.md).
 
+### Audit checks
+
+`audit_firewall_rules` runs 14 read-only checks over the firewall and NAT rule bases and
+the object inventory. Every check is evidence-based, bounded by `max_findings` and the
+80-page scan cap, and reports `notVerifiable` with the missing evidence instead of
+guessing. The checks are deliberately non-overlapping: `no-logging` already covers
+logging, so there is no `logging-disabled` check, and there is no `description-too-long`
+check because the projected description is validated at 255 characters and cannot
+preserve a longer value to inspect.
+
+| Group | Checks |
+|---|---|
+| Rule behaviour | `any-any`, `disabled`, `shadowed`, `no-logging`, `unrestricted-service` |
+| Rule metadata (hygiene, not security violations) | `missing-description`, `name-length` |
+| NAT linkage | `nat-without-rule` |
+| Object hygiene | `unused-in-scanned-domains`, `duplicate-address`, `duplicate-name`, `address-internal-conflict`, `duplicate-service` |
+| Segmentation diagnostics | `zone-network-alignment` |
+
+- **Rule metadata is hygiene, not a Sophos security violation.** `missing-description`
+  applies to firewall and NAT rules where the API exposes `description`; the API does not
+  require a description. `name-length` checks firewall rule names against the proven
+  50-character WebUI edit limit (the REST API accepts up to 60) and NAT rule names only
+  against the 60-character API maximum — no shorter WebUI limit is proven for NAT rules,
+  so none is guessed. No environment-specific naming convention is enforced; that belongs
+  in the external policy layer (CMDB/OPA). Both checks are `low` severity.
+- **Duplicate checks report candidates for consolidation, never instructions to delete.**
+  `duplicate-address` compares non-built-in address objects by normalized type and value
+  (IPv4/IPv6 addresses, networks, ranges, sorted lists and exact FQDN strings; an
+  `ipv4Address` is never equal to an `ipv4Network`). `duplicate-name` compares exact
+  (case-sensitive) names within one API collection only — IPv4/IPv6/FQDN addresses and
+  address groups, services and service groups — because those are separate collections.
+  `duplicate-service` compares normalized protocol and port parameters (TCP/UDP ranges as
+  `start-end` or `any`, IP protocol, ICMP/ICMPv6 type and code), never name similarity.
+  MAC address objects are a separate collection and are not part of the audit inventory;
+  MAC selections in rules are `notVerifiable` for `zone-network-alignment`.
+  `address-internal-conflict` is a separate check: the current REST projection exposes no
+  `is_internal`/`isInternal` field, so equivalent address definitions are reported as
+  `notVerifiable` instead of guessing a conflict, and the concern is never merged into
+  `duplicate-address`.
+- **Built-in and system-generated objects are excluded or classified.** Address and
+  address-group checks use the existing `#`-prefix and epoch-timestamp heuristic and
+  report how many objects were excluded. The appliance stamps every service with the
+  epoch sentinel, so built-in status cannot be established for services; duplicate
+  candidates involving such services are `info`, and `#`-prefixed system objects are
+  excluded.
+- **`unused-in-scanned-domains` is scoped, not a global non-use claim.** It reports an
+  object unreferenced by the scanned firewall rules, NAT rules and groups only, and
+  `unusedObjectCoverage` lists the inspected domains, the known uninspected reference
+  domains (firewall-rule exclusions, WAF rules, SD-WAN routes and local-service ACL
+  exception rules) and the candidate count. It never claims an object is globally unused.
+- **`zone-network-alignment` is conservative and NAT-aware.** It emits a finding only
+  when an enabled rule selects a concrete zone and a concrete network object whose address
+  value resolves entirely and unambiguously to stable (`static`) interface subnets of a
+  different configured zone, and — for the destination side — no enabled destination-NAT
+  rule that could match that network translates it into a selected zone. Source-zone
+  determination is not changed by NAT. FQDNs, MACs, countries, missing or unresolved
+  groups, dynamic or incomplete interface data, overlap across zones, unknown zones and
+  unresolved NAT are reported as `notVerifiable`. A CIDR overlap or an address outside
+  the configured subnets is never treated as proof that a rule cannot match; this check
+  diagnoses zone/network evidence, not full traffic semantics.
+
 ### Publishing a service on a WAN interface
 
 An inbound publication is **two rules that have to agree**, and the appliance does not
@@ -1089,7 +1150,11 @@ policy, including the threat model and residual risk, is in
   an indeterminate candidate, never a verdict. SD-WAN policy and its link selectors are not
   evaluated; when SD-WAN routes are configured the response says so instead of guessing a match.
   `audit_firewall_rules` does not request the security posture, so its findings are unchanged.
-  Findings are bounded and report truncation explicitly.
+  Findings are bounded and report truncation explicitly. Its 14 checks, their hygiene versus
+  security classification, duplicate canonicalization, scoped unused-object coverage
+  (`unusedObjectCoverage`) and NAT-aware `zone-network-alignment` limits are documented in
+  [Audit checks](#audit-checks). `unused-object` was renamed to `unused-in-scanned-domains`;
+  callers that passed the old check name must update it.
 - **A filtered `firewall_rule_list` has no evaluation position.** With `name_contains` or
   `name_not_equals` the appliance returns the filtered sequence, not the rule base's order, so
   every item reports `position: null`; a single-object read or write also reports `null`. `null`

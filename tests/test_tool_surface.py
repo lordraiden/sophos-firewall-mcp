@@ -80,8 +80,8 @@ EXPECTED_INPUT_PROPERTY_NAME_COUNT = 178
 
 #: The published output surface, pinned: property occurrences at every depth and the number
 #: of distinct names. A change here means the output schema changed.
-EXPECTED_OUTPUT_PROPERTY_COUNT = 4131
-EXPECTED_OUTPUT_PROPERTY_NAME_COUNT = 467
+EXPECTED_OUTPUT_PROPERTY_COUNT = 4137
+EXPECTED_OUTPUT_PROPERTY_NAME_COUNT = 472
 
 #: The complete mutation surface, pinned tool by tool as
 #: ``(destructiveHint, idempotentHint)``. The table is the contract: a new mutation tool
@@ -936,11 +936,12 @@ async def test_every_published_output_property_is_camel_case_at_every_depth() ->
     lowercase word such as ``name`` or ``kind`` is identical in both conventions and passes.
 
     The counts are pinned deliberately. All 113 tools publish an object-rooted output
-    schema, and the walk reaches 4,131 property occurrences over 467 distinct names, at
-    every depth the schema nests. ``requiresAuthentication`` is the last name: the six
-    tools that project one rule now publish it, and the summary view reuses the same
-    member. A change to any of those numbers means the published output surface changed
-    and must be acknowledged here rather than silently shrinking the scan.
+    schema, and the walk reaches 4,137 property occurrences over 472 distinct names, at
+    every depth the schema nests. ``requiresAuthentication`` was the last name before
+    issue #111 added ``unusedObjectCoverage`` and its five members (``inspectedDomains``,
+    ``notInspectedDomains``, ``objectsInspected``, ``unreferencedCount`` and the shared
+    ``truncated``). A change to any of those numbers means the published output surface
+    changed and must be acknowledged here rather than silently shrinking the scan.
     """
     tools = await tools_by_name()
 
